@@ -33,7 +33,9 @@ var node_spacing_mm := 8.0
 var max_deflection_deg := 80.0
 var deflect_rate_deg_s := 170.0
 var align_rate_deg_s := 55.0    ## how strongly the airway guides a free tip
-var wall_margin_mm := 0.25
+## Extra clearance kept between the scope wall and the lumen wall. Kept equal
+## to AirwayTree.DEFAULT_WALL_MARGIN_MM so passability and insertion agree.
+var wall_margin_mm := 0.10
 ## How much the airway wall redirects a jammed tip (0 = rigid wall, 1 = the
 ## tip always follows the lumen). Real cartilaginous airway is compliant: a
 ## scope pushed against the wall slides along it rather than stopping dead.
@@ -53,6 +55,9 @@ var bend_axis := Vector3.RIGHT
 
 var _lever := 0.0
 var _old_path := PackedVector3Array()
+var _tip_hit: Dictionary = {}
+var _tip_hit_tip := Vector3.ZERO
+var _tip_hit_valid := false
 
 
 func reset() -> void:
@@ -60,6 +65,8 @@ func reset() -> void:
 	body = PackedVector3Array()
 	_old_path = PackedVector3Array()
 	_lever = 0.0
+	_tip_hit = {}
+	_tip_hit_valid = false
 	if tree == null:
 		return
 	var entry := tree.start_of(entry_label)
@@ -79,6 +86,17 @@ func reset() -> void:
 ## `lever`      tip deflection request, -1 .. +1.
 ## `roll_deg`   torque applied to the shaft this frame.
 func advance(insert_mm: float, lever := 0.0, roll_deg := 0.0, dt := 1.0 / 90.0) -> Dictionary:
+	if tree == null or path.is_empty():
+		return {
+			"inserted_mm": 0.0,
+			"contact_mm": 0.0,
+			"blocked": false,
+			"label": "",
+			"depth_mm": 0.0,
+			"tip": get_tip(),
+			"tip_dir": tip_dir,
+			"centrality": 1.0,
+		}
 	var report := {
 		"inserted_mm": 0.0,
 		"contact_mm": 0.0,
@@ -89,8 +107,6 @@ func advance(insert_mm: float, lever := 0.0, roll_deg := 0.0, dt := 1.0 / 90.0) 
 		"tip_dir": tip_dir,
 		"centrality": _tip_centrality(),
 	}
-	if tree == null or path.is_empty():
-		return report
 
 	_old_path = path.duplicate()
 	_lever = clampf(lever, -1.0, 1.0)
@@ -136,7 +152,7 @@ func _insert(distance_mm: float) -> Dictionary:
 		if hit.is_empty():
 			break
 		var clearance: float = float(hit["radius_mm"]) - scope_radius_mm - wall_margin_mm
-		if clearance <= 0.05:
+		if clearance <= 0.0:
 			was_blocked = true
 			break
 		var radial: float = target.distance_to(Vector3(hit["on_axis"]))
@@ -154,7 +170,7 @@ func _insert(distance_mm: float) -> Dictionary:
 				if not slide_hit.is_empty():
 					var slide_clearance: float = float(slide_hit["radius_mm"]) \
 						- scope_radius_mm - wall_margin_mm
-					if slide_clearance > 0.05:
+					if slide_clearance > 0.0:
 						var slide_offset: Vector3 = slide_target - Vector3(slide_hit["on_axis"])
 						if slide_offset.length() > slide_clearance:
 							slide_target = Vector3(slide_hit["on_axis"]) \
@@ -183,10 +199,17 @@ func _withdraw(distance_mm: float) -> float:
 	var travelled := old_tip.distance_to(get_tip())
 	if path.size() >= 2:
 		tip_dir = (path[path.size() - 1] - path[path.size() - 2]).normalized()
+	elif tree != null:
+		tip_dir = tree.direction_of(entry_label).normalized()
 	return travelled
 
 
 ## Rebuild `body` as evenly spaced, lumen-clamped samples of `path`.
+##
+## Samples are requested from the distal end at `node_spacing_mm` intervals, but
+## the polyline is walked once in proximal->distal order. The old implementation
+## rescanned the whole path for every sample, which was O(samples x path) and
+## dominated the per-frame cost at depth.
 func _resample() -> void:
 	if path.size() < 2:
 		body = path.duplicate()
@@ -196,39 +219,55 @@ func _resample() -> void:
 	for pass_index in 2:
 		var total := _polyline_length(source)
 		var count := mini(int(total / node_spacing_mm), max_points - 1)
-		var distal_first := PackedVector3Array()
+		var start_len := maxf(total - float(count) * node_spacing_mm, 0.0)
+		var lengths := PackedFloat32Array()
 		for k in range(count + 1):
-			var point := _point_at_length(source, total - float(k) * node_spacing_mm)
-			if pass_index == 1:
-				point = tree.clamp_to_lumen(point, wall_margin_mm, scope_radius_mm)
-			distal_first.append(point)
-
-		var proximal_first := PackedVector3Array()
-		proximal_first.resize(distal_first.size())
-		for k in distal_first.size():
-			proximal_first[k] = distal_first[distal_first.size() - 1 - k]
-		body = proximal_first
+			lengths.append(start_len + float(k) * node_spacing_mm)
+		if lengths.size() > 0:
+			lengths[lengths.size() - 1] = total
+		var samples := _samples_at_lengths(source, lengths)
+		if pass_index == 1:
+			for i in samples.size():
+				samples[i] = tree.clamp_to_lumen(samples[i], wall_margin_mm, scope_radius_mm)
+		body = samples
 		if pass_index == 0:
 			source = body
 
 
-func _point_at_length(points: PackedVector3Array, length_mm: float) -> Vector3:
+## Points at ascending arc lengths along `points` (proximal -> distal).
+func _samples_at_lengths(points: PackedVector3Array,
+		lengths: PackedFloat32Array) -> PackedVector3Array:
+	var out := PackedVector3Array()
 	if points.is_empty():
-		return Vector3.ZERO
-	if length_mm <= 0.0:
-		return points[0]
+		return out
+	var seg_index := 1
 	var travelled := 0.0
-	for i in range(1, points.size()):
-		var seg := points[i].distance_to(points[i - 1])
-		if travelled + seg >= length_mm:
-			var t := (length_mm - travelled) / maxf(seg, 0.0001)
-			return points[i - 1].lerp(points[i], t)
-		travelled += seg
-	return points[points.size() - 1]
+	for target in lengths:
+		if target <= 0.0:
+			out.append(points[0])
+			continue
+		var placed := false
+		while seg_index < points.size():
+			var a := points[seg_index - 1]
+			var b := points[seg_index]
+			var length := b.distance_to(a)
+			if length < 0.000001:
+				seg_index += 1
+				continue
+			if travelled + length >= target:
+				var t := clampf((target - travelled) / length, 0.0, 1.0)
+				out.append(a.lerp(b, t))
+				placed = true
+				break
+			travelled += length
+			seg_index += 1
+		if not placed:
+			out.append(points[points.size() - 1])
+	return out
 
 
 func _update_tip_direction(dt: float) -> void:
-	var hit := tree.nearest_on_centerline(get_tip())
+	var hit := _nearest_tip()
 	if hit.is_empty():
 		return
 	var lumen_dir := Vector3(hit["axis_dir"]).normalized()
@@ -242,6 +281,9 @@ func _update_tip_direction(dt: float) -> void:
 	if absf(_lever) <= 0.001:
 		rate = align_rate_deg_s
 	tip_dir = _rotate_toward(tip_dir, desired, deg_to_rad(rate) * dt)
+	# Keep the bending plane orthogonal to the *new* heading; the endoscopic
+	# camera uses bend_axis x forward as its roll reference.
+	bend_axis = _orthogonalise(bend_axis, tip_dir)
 
 
 func _apply_roll(roll_deg: float) -> void:
@@ -262,6 +304,12 @@ func get_tip_direction() -> Vector3:
 	return tip_dir
 
 
+## Rotation axis of the bending plane, perpendicular to the current heading.
+## Torque (`roll_deg`) rotates this about the heading.
+func get_bend_axis() -> Vector3:
+	return bend_axis
+
+
 func get_body() -> PackedVector3Array:
 	return body
 
@@ -270,20 +318,34 @@ func get_path() -> PackedVector3Array:
 	return path
 
 
+## Nearest-centreline hit at the current tip, cached until the tip moves. The
+## per-frame report and HUD query the same state several times per frame.
+func _nearest_tip() -> Dictionary:
+	if tree == null or path.is_empty():
+		return {}
+	var tip := get_tip()
+	if _tip_hit_valid and _tip_hit_tip == tip:
+		return _tip_hit
+	_tip_hit = tree.nearest_on_centerline(tip)
+	_tip_hit_tip = tip
+	_tip_hit_valid = true
+	return _tip_hit
+
+
 func get_insertion_depth_mm() -> float:
-	var hit := tree.nearest_on_centerline(get_tip())
+	var hit := _nearest_tip()
 	return float(hit.get("depth_mm", 0.0))
 
 
 func get_current_label() -> String:
 	if tree == null or path.is_empty():
 		return ""
-	return tree.label_for_point(get_tip())
+	return str(_nearest_tip().get("label", ""))
 
 
 ## How centred the tip is in the lumen: 1 on the axis, 0 at the wall.
 func _tip_centrality() -> float:
-	var hit := tree.nearest_on_centerline(get_tip())
+	var hit := _nearest_tip()
 	if hit.is_empty():
 		return 1.0
 	var radius: float = maxf(float(hit["radius_mm"]), 0.001)
@@ -292,7 +354,7 @@ func _tip_centrality() -> float:
 
 ## Clearance to the wall at the tip in mm; negative means penetration.
 func get_wall_clearance_mm() -> float:
-	var hit := tree.nearest_on_centerline(get_tip())
+	var hit := _nearest_tip()
 	if hit.is_empty():
 		return INF
 	return float(hit["radius_mm"]) - float(hit["radial_mm"]) - scope_radius_mm
@@ -365,5 +427,12 @@ func _rotate_toward(from: Vector3, to: Vector3, max_radians: float) -> Vector3:
 		return b
 	var axis := a.cross(b)
 	if axis.length_squared() < 1e-8:
-		return b
+		# Antiparallel vectors have no unique cross product; pick a stable
+		# perpendicular axis and still respect the rotation rate limit instead
+		# of snapping 180 degrees in one frame.
+		axis = a.cross(Vector3.UP)
+		if axis.length_squared() < 1e-8:
+			axis = a.cross(Vector3.RIGHT)
+		if axis.length_squared() < 1e-8:
+			return b
 	return a.rotated(axis.normalized(), max_radians)

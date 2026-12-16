@@ -19,7 +19,7 @@ derived from that log on demand. Consequences:
 | `session_start` | case_id, airway, learner | session begins |
 | `segment_enter` | label | nearest segment changes to a new label |
 | `segment_exit` | label, dwell_s | previous segment left |
-| `wall_contact` | mm, label | tip clamped by the lumen |
+| `wall_contact` | mm, label, duration_s | a wall-contact episode ended; mm and duration aggregate the episode |
 | `blocked` | label | tip could not advance |
 | `tool_use` | tool, success | forceps/brush/needle/suction action |
 | `finding` | id, label, note | learner documents anatomy/pathology |
@@ -37,8 +37,13 @@ derived from that log on demand. Consequences:
 | **MIT** — mean intersegmental time | **PT ÷ DC** (the validated definition), reported as the headline fluency number | `mean_intersegmental_time_s()` |
 | **Segments revisited** | segments entered more than once; reported, not punished | `segments_revisited()`, `revisit_events()` |
 | **Mid-lumen fraction** | share of procedure time with the tip in the central half of the lumen | `mid_lumen_fraction()` |
-| **Wall contacts** | count of frames where the tip was clamped by the wall | `_contact_events` |
+| **Wall contacts** | count of contact episodes (a continuous wall-contact period, not a frame count) | `_contact_events`, `wall_contacts`; `wall_contact_mm` sums overshoot |
 | **Path economy** | max depth ÷ total travel (1.0 = no backtracking) | `path_economy()` |
+| **Contact duration** | episode duration is stored per `wall_contact` event | event `duration_s` |
+
+Contact episodes are frame-rate independent: the simulation now runs at the
+project's fixed 90 Hz physics tick, and a continuous clamp is aggregated into one
+episode rather than counted once per rendered frame.
 
 A timestamp-based intersegmental time (`average_intersegmental_time_s()`) is
 also logged, for fluency analysis that is independent of DC. The PT/DC
@@ -54,6 +59,19 @@ Only used for grading a case, never as the headline. Default weights:
 { "tasks": 0.30, "sp": 0.25, "coverage": 0.25, "safety": 0.20 }
 ```
 
+Optional extra component: `"efficiency"` (path economy). Any supplied `weights`
+dictionary is treated as a complete set, negative/unknown keys are ignored, and
+the active weights are normalized to sum to 1.0 so the composite score can
+never exceed 100. If a case defines no tasks (`tasks_total` absent and no task
+completed, or `tasks_total: 0`), the tasks component is omitted and the remaining
+weights are renormalized rather than giving the learner a 30-point penalty.
+
+Safety is `1 − contact penalty − error penalty`, where contacting the wall has
+the same distance-scaled penalty as before and errors are weighted by severity:
+minor 0.1, major 0.25, critical 0.5. All raw metrics are exported alongside the
+score and the effective `score_weights`, so a session can be re-scored with a
+different rubric.
+
 ### More than one valid route
 
 Scoring only a canonical pathway produces false negatives for experienced
@@ -65,13 +83,13 @@ inspection orders they accept:
 "rubric": { "inspection_order": ["RB1","RB2","RB3","RB5","RB6","LB1+2"] }
 ```
 
-`structured_progress(order)` scores against it; the debrief always shows the
-route the learner actually took alongside the accepted ones.
-
-where `coverage` is DC/18 when the case does not specify target segments, and
-`safety` is 1 − contact penalty − 0.1 per logged error. Weights are case data: an
-educator can change them without touching code, and the raw metrics are always
-exported alongside the score.
+`structured_progress(order)` scores against it, and the SP denominator is
+`len(inspection_order) − 1`, so a shorter accepted route can earn full SP credit.
+The debrief always shows the route the learner actually took alongside the
+accepted ones. Where `coverage` is DC / the canonical segment count when the
+case does not specify target segments. Weights are case data: an educator can
+change them without touching code, and the raw metrics are always exported
+alongside the score.
 
 ## Mastery learning
 
@@ -119,15 +137,24 @@ gives a trainee a reason to repeat a case rather than scrape through.
 ```json
 {
   "schema": "bronchsim.session/1",
-  "version": 1,
+  "version": 2,
   "case_id": "bleeding_rll",
   "airway": "generic_adult",
   "learner_id": "anon-8f21",
+  "scope_radius_mm": 2.45,
   "started_unix": 1794000000,
+  "rubric": {},
   "metrics": { "diagnostic_completeness": 11, "structured_progress": 7, "score": 62.4, "…": "…" },
-  "events": [ { "t_s": 0.0, "kind": "session_start", "data": {} } ]
+  "events": [ { "t_s": 0.0, "kind": "session_start", "data": {} } ],
+  "state": { "sim_time_s": 0.0, "segment_sequence": [], "…": "…" }
 }
 ```
+
+The `state` block stores the accumulators that are not derivable from events
+alone (max depth, travel, mid-lumen time, contact episodes, dwell, tasks and
+errors). `ProcedureLog.load_json()` restores it, so a saved session can be
+re-scored with a new rubric without re-running the case. Event CSV payloads are
+quoted and escaped so each `payload_json` field is valid JSON after unquoting.
 
 `learner_id` is a local pseudonym, never a name. No data leaves the machine
 unless the user exports it deliberately.
@@ -148,7 +175,6 @@ unless the user exports it deliberately.
   retrieval or stenosis navigation. Cases 3–8 use *provisional* metrics derived
   from task completion and safety events, and are labelled as such in the debrief
   so nobody mistakes them for validated instruments.
-- SP depends on the canonical order; variant anatomy may make a different order
-  correct, which is a case-level `inspection_order` override we have not yet
-  implemented.
+- SP defaults to the canonical order; variant anatomy may make a different order
+  correct, which is why cases can declare `inspection_order`.
 - Wall-contact counting is a proxy for force, not force itself.

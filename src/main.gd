@@ -5,6 +5,10 @@ extends Node3D
 ## Runs headless-friendly: with no headset the scene is driven from the
 ## keyboard so the scope model, anatomy and metrics can be developed and
 ## tested on a laptop. Launch with `scripts/run.sh --vr` to bring up OpenXR.
+##
+## Simulation runs in `_physics_process` at the fixed 90 Hz project tick so
+## metrics and the insertion ratchet do not depend on display frame rate.
+## Visuals follow in `_process`.
 
 const AirwayTreeScript := preload("res://src/anatomy/airway_tree.gd")
 const EndoscopeScript := preload("res://src/scope/endoscope.gd")
@@ -14,14 +18,22 @@ const VRScopeInputScript := preload("res://src/xr/vr_scope_input.gd")
 const TREE_PATH := "res://assets/anatomy/generic_adult.json"
 const MM_TO_M := 0.001
 
+## World placement of the airway relative to the XR play-space origin (floor).
+## The entry (incisors) sits at chest height, 40 cm in front of the player, so
+## the airway is not rooted at the floor below their feet. Also applied to the
+## desktop cameras so both modes frame the same scene.
+@export var scene_offset := Vector3(0.0, 1.25, -0.40)
+
 var tree: AirwayTree
 var scope: Endoscope
 var log: ProcedureLog
 
 var _airway_mesh: MeshInstance3D
-var _scope_mesh: MeshInstance3D
+var _scope_lines: MeshInstance3D
+var _tip_marker: MeshInstance3D
 var _camera: Camera3D
 var _scope_camera: Camera3D
+var _scope_torch: SpotLight3D
 var _hud: Label
 var _origin: XROrigin3D
 var _xr_camera: XRCamera3D
@@ -29,6 +41,7 @@ var _scope_view := false
 var _vr_input: RefCounted = null
 var _left_hand: XRController3D = null
 var _right_hand: XRController3D = null
+var _session_archived := false
 
 # head-tracking sanity sampling (see src/xr/tracking_sanity.gd)
 var _track_elapsed := 0.0
@@ -38,6 +51,7 @@ var _track_first_quat := Quaternion.IDENTITY
 var _track_pos_span := 0.0
 var _track_rot_span := 0.0
 var _track_verdict := ""
+var _track_retry_noted := false
 
 
 func _ready() -> void:
@@ -54,7 +68,7 @@ func _ready() -> void:
 	scope.reset()
 
 	log = ProcedureLogScript.new()
-	log.start("free_flight", tree.name, "", tree.bronchopulmonary_segments())
+	_start_log()
 
 	_build_scene()
 	_setup_xr_if_available()
@@ -88,12 +102,60 @@ func _register_desktop_actions() -> void:
 		InputMap.action_add_event("sim_toggle_view", tab_key)
 
 
+func _new_log() -> ProcedureLog:
+	var fresh := ProcedureLogScript.new()
+	fresh.start("free_flight", tree.name, "", tree.bronchopulmonary_segments())
+	fresh.scope_radius_mm = scope.scope_radius_mm
+	return fresh
+
+
+func _start_log() -> void:
+	log = _new_log()
+	_session_archived = false
+
+
 func _build_scene() -> void:
 	_airway_mesh = MeshInstance3D.new()
 	_airway_mesh.name = "Airway"
 	_airway_mesh.mesh = AirwayMeshBuilder.build(tree, AirwayMeshBuilder.default_material())
+	# Procedural mucosa, shared with the demo renderer: without it the inside of
+	# a wide tube reads as flat lit/unlit planes rather than a lumen.
+	var tissue := ShaderMaterial.new()
+	tissue.shader = load("res://src/anatomy/airway_tissue.gdshader")
+	var union_params := AirwayMeshBuilder.lumen_union_params(tree, scene_offset)
+	for key in union_params:
+		tissue.set_shader_parameter(key, union_params[key])
+	_airway_mesh.material_override = tissue
 	_airway_mesh.scale = Vector3.ONE * MM_TO_M
+	_airway_mesh.position = scene_offset
 	add_child(_airway_mesh)
+
+	# Visible scope path and tip marker for the external preview / VR view.
+	_scope_lines = MeshInstance3D.new()
+	_scope_lines.name = "ScopePath"
+	_scope_lines.position = scene_offset
+	var line_material := StandardMaterial3D.new()
+	line_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	line_material.albedo_color = Color(1.0, 0.55, 0.25)
+	line_material.no_depth_test = true
+	_scope_lines.material_override = line_material
+	add_child(_scope_lines)
+
+	_tip_marker = MeshInstance3D.new()
+	_tip_marker.name = "ScopeTip"
+	var marker_material := StandardMaterial3D.new()
+	marker_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	marker_material.albedo_color = Color(1.0, 0.72, 0.30)
+	marker_material.emission_enabled = true
+	marker_material.emission = Color(1.0, 0.55, 0.15)
+	marker_material.emission_energy_multiplier = 2.5
+	var sphere := SphereMesh.new()
+	sphere.radius = 0.0028
+	sphere.height = 0.0056
+	_tip_marker.mesh = sphere
+	_tip_marker.material_override = marker_material
+	_tip_marker.position = scene_offset
+	add_child(_tip_marker)
 
 	var light := DirectionalLight3D.new()
 	light.rotation_degrees = Vector3(-55, 30, 0)
@@ -113,6 +175,7 @@ func _build_scene() -> void:
 
 	_camera = Camera3D.new()
 	_camera.name = "PreviewCamera"
+	_camera.fov = 60.0
 	_camera.near = 0.001
 	_camera.far = 4.0
 	add_child(_camera)
@@ -120,10 +183,29 @@ func _build_scene() -> void:
 
 	_scope_camera = Camera3D.new()
 	_scope_camera.name = "ScopeCamera"
-	_scope_camera.fov = 95.0
-	_scope_camera.near = 0.0005
+	_scope_camera.fov = 92.0
+	_scope_camera.near = 0.0002
 	_scope_camera.far = 1.0
 	add_child(_scope_camera)
+
+	# The bronchoscope's own light at the tip: a warm spot that falls off with
+	# distance, giving the wall a bright near ring and darkening toward the
+	# carina. Without it the directional key light puts a flat terminator across
+	# the lumen and the endoscopic view reads as a wall, not a tube.
+	var torch := SpotLight3D.new()
+	torch.name = "ScopeLight"
+	# At the camera itself, not a few mm ahead: when the tip is deflected close
+	# to a wall, a light ahead of the lens ends up almost touching (or inside)
+	# the wall and overexposes the view.
+	torch.position = Vector3.ZERO
+	torch.light_color = Color(1.0, 0.94, 0.86)
+	torch.light_energy = 0.10
+	torch.spot_range = 0.22
+	_scope_torch = torch
+	torch.spot_angle = 58.0
+	torch.spot_attenuation = 1.0
+	torch.shadow_enabled = false
+	_scope_camera.add_child(torch)
 
 	var hud_layer := CanvasLayer.new()
 	add_child(hud_layer)
@@ -144,7 +226,15 @@ func _setup_xr_if_available() -> void:
 	add_child(_origin)
 	_xr_camera = XRCamera3D.new()
 	_xr_camera.name = "XRCamera"
+	# The airway is millimetre-sized; the default 50 mm near plane would clip
+	# the walls the operator is looking at.
+	_xr_camera.near = 0.001
+	_xr_camera.far = 4.0
 	_origin.add_child(_xr_camera)
+	# XRCamera3D must be the viewport's current camera in XR. The desktop
+	# preview cameras must not take over afterwards.
+	_xr_camera.current = true
+	_camera.current = false
 	for hand in ["left_hand", "right_hand"]:
 		var controller := XRController3D.new()
 		controller.name = hand.to_pascal_case()
@@ -161,16 +251,25 @@ func _setup_xr_if_available() -> void:
 	print("XR: OpenXR active")
 
 
-func _process(delta: float) -> void:
+func _process(_delta: float) -> void:
 	if tree == null:
 		return
-
 	if Input.is_action_just_pressed("sim_reset"):
 		scope.reset()
 		_reset_log()
+		_update_visuals()
 		return
-	if Input.is_action_just_pressed("sim_toggle_view"):
+	if Input.is_action_just_pressed("sim_toggle_view") and _xr_camera == null:
 		_scope_view = not _scope_view
+	_update_visuals()
+
+
+## Fixed-rate simulation step. The project's physics tick is 90 Hz, matching
+## the Vive refresh; input is sampled per tick so the ratchet clamp and contact
+## episodes are independent of display frame rate.
+func _physics_process(delta: float) -> void:
+	if tree == null:
+		return
 
 	# VR takes over when a runtime is live; otherwise the keyboard drives it.
 	if _vr_input != null:
@@ -179,7 +278,6 @@ func _process(delta: float) -> void:
 			float(command["insert_mm"]), float(command["lever"]), float(command["roll_deg"]), delta)
 		log.track_frame(delta, vr_report)
 		_sample_tracking(delta)
-		_update_visuals()
 		return
 
 	var insert := 0.0
@@ -203,38 +301,73 @@ func _process(delta: float) -> void:
 	var report := scope.advance(insert, lever, roll, delta)
 	log.track_frame(delta, report)
 	_sample_tracking(delta)
-	_update_visuals()
 
 
 func _update_visuals() -> void:
+	if tree == null:
+		return
 	var tip := scope.get_tip() * MM_TO_M
-	var forward := scope.tip_dir
+	var forward := scope.tip_dir.normalized()
+	var world_tip := tip + scene_offset
 
-	if _scope_view:
+	if _xr_camera != null:
+		# XRCamera3D is the active camera; do not switch to a desktop camera.
+		pass
+	elif _scope_view:
 		_scope_camera.current = true
-		_scope_camera.global_position = tip - forward * 0.004
-		_aim(_scope_camera, tip + forward * 0.05, forward)
+		_scope_camera.global_position = world_tip - forward * 0.0004
+		_aim_scope(_scope_camera, world_tip + forward * 0.05, forward)
 	else:
 		_camera.current = true
-		var back := -forward * 0.18 + Vector3.UP * 0.06
-		_camera.global_position = tip + back
-		_aim(_camera, tip + forward * 0.05, forward)
+		# A 3/4 external view: backing straight up the airway axis foreshortens
+		# the whole tree into a tiny top-down cluster. Add a lateral offset so
+		# the branches and the scope path are legible.
+		var back := -forward * 0.14 + Vector3(0.14, 0.04, 0.14)
+		_camera.global_position = world_tip + back
+		_aim(_camera, world_tip + forward * 0.05, forward)
+
+	_update_scope_visuals()
+	if _scope_torch != null:
+		_scope_torch.light_energy = _scope_light_energy(scope.get_wall_clearance_mm())
 
 	var label := scope.get_current_label()
 	var depth := scope.get_insertion_depth_mm()
 	var clearance := scope.get_wall_clearance_mm()
-	_hud.text = "segment %s   depth %.0f mm   clearance %.1f mm\nW/S insert-retract  A/D steer  Q/E torque  R reset  Tab view" % [
+	_hud.text = "segment %s   depth %.0f mm   clearance %.1f mm\nW/S insert-retract  A/D steer  Q/E torque  R reset+export  Tab view" % [
 		label if not label.is_empty() else "-", depth, clearance,
 	]
 	if _track_verdict == "3dof_suspected":
 		_hud.text += "\n3-DoF TRACKING: rebuild Monado with the Lighthouse driver"
 
 
+func _update_scope_visuals() -> void:
+	# Hide the line overlay in the endoscopic camera view; show it in the
+	# external preview and in VR, where the player's head is outside the airway.
+	var show_visual := _xr_camera != null or not _scope_view
+	_scope_lines.visible = show_visual
+	_tip_marker.visible = show_visual
+	if not show_visual:
+		return
+	if _scope_lines.mesh == null:
+		_scope_lines.mesh = ImmediateMesh.new()
+	var mesh := _scope_lines.mesh as ImmediateMesh
+	mesh.clear_surfaces()
+	if scope.get_body().size() >= 2:
+		mesh.surface_begin(Mesh.PRIMITIVE_LINE_STRIP)
+		for point in scope.get_body():
+			mesh.surface_add_vertex(point * MM_TO_M)
+		mesh.surface_end()
+	_tip_marker.position = scope.get_tip() * MM_TO_M + scene_offset
+
+
 ## Sample head motion for a few seconds and warn if the headset is running in
 ## 3-DoF (rotation without translation). Silently continuing would make every
-## airway feel flat and wreck the trainee's depth judgement.
+## airway feel flat and wreck the trainee's depth judgement. An inconclusive
+## window (the user sat still) is retried rather than being treated as final.
 func _sample_tracking(delta: float) -> void:
-	if _xr_camera == null or not _track_verdict.is_empty():
+	if _xr_camera == null:
+		return
+	if _track_verdict == "3dof_suspected" or _track_verdict == "6dof_ok":
 		return
 	_track_elapsed += delta
 	if not _track_started:
@@ -243,17 +376,29 @@ func _sample_tracking(delta: float) -> void:
 		_track_started = true
 		_track_first_pos = _xr_camera.global_position
 		_track_first_quat = _xr_camera.global_basis.get_rotation_quaternion()
+		_track_pos_span = 0.0
+		_track_rot_span = 0.0
 		return
 	_track_pos_span = maxf(_track_pos_span,
 		_xr_camera.global_position.distance_to(_track_first_pos) * 1000.0)
 	var quat := _xr_camera.global_basis.get_rotation_quaternion()
 	_track_rot_span = maxf(_track_rot_span, rad_to_deg(quat.angle_to(_track_first_quat)))
 	if _track_elapsed > 6.0:
-		_track_verdict = TrackingSanityScript.classify(_track_pos_span, _track_rot_span)
+		var verdict: String = TrackingSanityScript.classify(_track_pos_span, _track_rot_span)
+		if verdict == "insufficient_motion":
+			if not _track_retry_noted:
+				_track_retry_noted = true
+				print("XR tracking check: insufficient motion; will retry. Move and look around.")
+			_track_elapsed = 0.0
+			_track_started = false
+			_track_pos_span = 0.0
+			_track_rot_span = 0.0
+			return
+		_track_verdict = verdict
 		print("XR tracking check: %s (pos span %.0f mm, rot span %.0f deg)" % [
-			_track_verdict, _track_pos_span, _track_rot_span])
-		if _track_verdict == "3dof_suspected":
-			push_warning(TrackingSanityScript.advice(_track_verdict))
+			verdict, _track_pos_span, _track_rot_span])
+		if verdict == "3dof_suspected":
+			push_warning(TrackingSanityScript.advice(verdict))
 
 
 ## Look at `target` without degenerating when the view direction is vertical
@@ -265,14 +410,77 @@ func _aim(camera: Camera3D, target: Vector3, forward: Vector3) -> void:
 	camera.look_at(target, up)
 
 
-## A session ends with the scope back at the incisors or on an explicit reset;
-## the previous log is exported before starting a fresh one.
+## Roll reference for the tip camera: the shaft's bend axis is the camera's
+## horizontal reference, so A/D deflect the tip left/right on screen and torque
+## (Q/E) visibly rolls the image. Using world-up here snapped 90° as soon as the
+## tip tilted and made opposite deflections (A vs D) look like the same
+## mirror-symmetric view.
+## Ease the tip light off as the lens approaches the wall; a full-power spot
+## 2.5 mm from the mucosa blows the image out to white.
+func _scope_light_energy(clearance_mm: float) -> float:
+	# Measured saturation thresholds: clearance 0.1 mm tolerates < 0.025,
+	# 1.8 mm < 0.03, 2.8 mm < 0.05. Turn the tip light off once the lens is
+	# within 2 mm of the wall (there is still ambient + the key light), ramp it
+	# up through the mid range and reach full strength only in a wide lumen.
+	if clearance_mm <= 2.0:
+		return 0.0
+	if clearance_mm <= 3.0:
+		return lerpf(0.0, 0.04, clearance_mm - 2.0)
+	if clearance_mm <= 4.0:
+		return lerpf(0.04, 0.05, clearance_mm - 3.0)
+	return lerpf(0.05, 0.10, clampf((clearance_mm - 4.0) / 2.0, 0.0, 1.0))
+
+
+func _scope_up(forward: Vector3) -> Vector3:
+	var f := forward.normalized()
+	var up := -(scope.get_bend_axis() - f * scope.get_bend_axis().dot(f))
+	if up.length_squared() < 0.0001:
+		up = Vector3.FORWARD if absf(f.dot(Vector3.UP)) > 0.98 else Vector3.UP
+	return up.normalized()
+
+
+func _aim_scope(camera: Camera3D, target: Vector3, forward: Vector3) -> void:
+	camera.look_at(target, _scope_up(forward))
+
+
+## Reset starts a fresh session; the previous log is finished and exported
+## (JSON + CSV) before anything is discarded.
 func _reset_log() -> void:
-	if log != null:
-		log.finish()
-		var reports_dir := ProjectSettings.globalize_path("user://sessions")
-		DirAccess.make_dir_recursive_absolute(reports_dir)
-		var stamp: String = Time.get_datetime_string_from_system().replace(":", "-")
-		log.save_json("%s/%s_session.json" % [reports_dir, stamp])
-	log = ProcedureLogScript.new()
-	log.start("free_flight", tree.name, "", tree.bronchopulmonary_segments())
+	_finish_and_save_session()
+	_start_log()
+
+
+func _finish_and_save_session() -> void:
+	if log == null or _session_archived:
+		return
+	log.finish()
+	_session_archived = true
+	var reports_dir := ProjectSettings.globalize_path("user://sessions")
+	var dir_error := DirAccess.make_dir_recursive_absolute(reports_dir)
+	if dir_error != OK and dir_error != ERR_ALREADY_EXISTS:
+		push_error("Could not create %s (error %d)" % [reports_dir, dir_error])
+		return
+	var now := Time.get_unix_time_from_system()
+	var stamp := "%s_%03d" % [
+		Time.get_datetime_string_from_system().replace(":", "-"),
+		int(fmod(now, 1.0) * 1000.0),
+	]
+	var base := "%s/session_%s" % [reports_dir, stamp]
+	var json_error := log.save_json(base + ".json")
+	var csv_error := log.save_events_csv(base + "_events.csv")
+	if json_error != OK:
+		push_error("Could not save session JSON to %s (error %d)" % [base + ".json", json_error])
+	if csv_error != OK:
+		push_error("Could not save session CSV to %s (error %d)" % [base + "_events.csv", csv_error])
+	if json_error == OK and csv_error == OK:
+		print("session saved: %s.json and %s_events.csv" % [base, base])
+
+
+func _notification(what: int) -> void:
+	# Save on window close; _exit_tree catches other quit paths (e.g. --quit-after).
+	if what == NOTIFICATION_WM_CLOSE_REQUEST:
+		_finish_and_save_session()
+
+
+func _exit_tree() -> void:
+	_finish_and_save_session()

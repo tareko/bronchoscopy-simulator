@@ -322,6 +322,37 @@ LANDMARKS = {
 }
 
 
+def reachable_labels(tree: list[dict], scope_radius: float = 2.45,
+                     wall_margin: float = 0.10) -> set[str]:
+    """Segments the default diagnostic scope can physically enter.
+
+    Mirrors AirwayTree.is_passable(): a segment is enterable when its mouth
+    radius exceeds scope radius + wall margin, and it is reachable only through
+    enterable ancestors. This is the check that caught RB7/LB4/LB5 being
+    unreachable under the old clearance rule.
+    """
+    by_label = {n["label"]: n for n in tree}
+    children: dict[str, list[str]] = {}
+    root = None
+    for n in tree:
+        parent = n.get("parent")
+        if parent:
+            children.setdefault(parent, []).append(n["label"])
+        else:
+            root = n["label"]
+    reachable: set[str] = set()
+    stack = [root] if root else []
+    while stack:
+        label = stack.pop()
+        if label in reachable or label not in by_label:
+            continue
+        if by_label[label]["radius_mm"] <= scope_radius + wall_margin:
+            continue
+        reachable.add(label)
+        stack.extend(children.get(label, []))
+    return reachable
+
+
 def bend_axis(parent_dir: Vec3, twist_deg: float) -> Vec3:
     """Rotation axis that turns `parent_dir` toward the requested compass point.
 
@@ -452,12 +483,19 @@ def main() -> None:
 
     assert all(n["depth_mm"] > 0 for n in tree if n["parent"]), "depth must be positive"
     assert max(n["depth_mm"] for n in tree) < 520.0, "tree deeper than a 60 cm scope can reach"
-    # Sanity: right-sided branches must sit at +X after the main carina and
-    # left-sided ones at -X, otherwise the twist convention is broken.
+    # Axis convention: +X is the subject's left. Right-sided branches must lie
+    # at negative X and left-sided ones at positive X.
     for label, want_left in (("RB10", False), ("LB10", True), ("RB6", False), ("LB6", True)):
         n = next(x for x in tree if x["label"] == label)
         x = n["position_mm"][0]
         assert (x > 0) == want_left, f"{label} on wrong side: x={x}"
+
+    # Scope reachability: every scored segment must be enterable with the
+    # default 4.9 mm diagnostic scope (radius 2.45 mm) and 0.10 mm wall margin.
+    reachable = reachable_labels(tree)
+    unreachable = [n["label"] for n in scored if n["label"] not in reachable]
+    assert not unreachable, f"scored segments unreachable by default scope: {unreachable}"
+    print(f"all {len(scored)} scored segments reachable with the default scope")
     print("\nsanity checks passed (laterality, depth, scope reach)")
 
 

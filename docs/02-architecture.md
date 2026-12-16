@@ -4,7 +4,7 @@
 
 | Constraint | Consequence |
 | --- | --- |
-| AMD 890M iGPU laptop as one target machine | GL Compatibility renderer, no post-processing reliance, procedural geometry, 90 Hz physics tick |
+| AMD 890M iGPU laptop as one target machine | Mobile (Vulkan) renderer with a GL Compatibility fallback, no post-processing reliance, procedural geometry, 90 Hz physics tick |
 | HTC Vive on Linux (SteamVR *or* Monado) | OpenXR only, no vendor SDK |
 | No headset attached most of the time | Full simulation runs headless; desktop mode drives the same model |
 | CT-derived patient cases later | Anatomy is data; nothing in the engine assumes the synthetic tree |
@@ -49,9 +49,13 @@ graph answers all three cheaply and analytically:
 - **Depth:** interpolated along the segment's cumulative depth, which is how
   bronchoscopists actually think ("that is 31 cm").
 
-Cost: 85 segments × ~40 shaft samples = a few thousand float operations per
-frame, negligible on any GPU-adjacent CPU, and it makes headless testing
-trivial. The visual mesh is only ever cosmetic.
+Cost: the collision segments are precomputed into packed arrays, the tip's
+nearest-centreline query is cached per frame, and body resampling walks the path
+once instead of rescanning it per sample. A headless benchmark of
+`Endoscope.advance()` at ~32 cm depth measured about 0.46 ms/frame on the target
+Radeon 890M laptop (down from ~4 ms before those changes), which makes headless
+testing trivial and leaves room in the 11.1 ms 90 Hz frame budget. Re-measure
+after adding tools/fluid or pathology. The visual mesh is only ever cosmetic.
 
 ### Why the scope keeps `path` and derives `body`
 
@@ -80,6 +84,9 @@ the same information, so none of them can drift out of sync.
 ## Determinism and testing
 
 - Physics tick is fixed at 90 Hz (`project.godot`), matching the Vive refresh.
+  `src/main.gd` runs input, scope simulation and logging in `_physics_process`,
+  so the insertion ratchet and wall-contact episodes do not depend on display
+  frame rate; rendering/visual updates stay in `_process`.
 - `advance()` takes `dt` explicitly and performs no wall-clock lookups, so tests
   drive it in a loop and get identical results.
 - `tests/run_tests.gd` extends `SceneTree`, needs no addon, and exits non-zero on

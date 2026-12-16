@@ -8,12 +8,17 @@ extends SceneTree
 ## means CI needs nothing but a Godot binary.
 
 const AirwayTreeScript := preload("res://src/anatomy/airway_tree.gd")
+const AirwayMeshBuilderScript := preload("res://src/anatomy/airway_mesh_builder.gd")
 const EndoscopeScript := preload("res://src/scope/endoscope.gd")
 const ProcedureLogScript := preload("res://src/metrics/procedure_log.gd")
 const LeverMapperScript := preload("res://src/scope/lever_mapper.gd")
 const TrackingSanityScript := preload("res://src/xr/tracking_sanity.gd")
 const InsertionRatchetScript := preload("res://src/input/insertion_ratchet.gd")
 const TorqueTrackerScript := preload("res://src/input/torque_tracker.gd")
+const VRScopeInputScript := preload("res://src/xr/vr_scope_input.gd")
+const MainScript := preload("res://src/main.gd")
+const DemoRecorderScript := preload("res://src/demo/demo_recorder.gd")
+const GameplayCaptureScript := preload("res://src/demo/gameplay_capture.gd")
 
 const TREE_PATH := "res://assets/anatomy/generic_adult.json"
 
@@ -37,6 +42,20 @@ func _initialize() -> void:
 	_test_tracking_sanity()
 	_test_wand_insertion_and_torque()
 	_test_scripted_run()
+	_test_radius_profile_and_mesh()
+	_test_endoscopic_visual_setup()
+	_test_all_scored_segments_reachable()
+	_test_guidance_label()
+	_test_schema_contract_and_validation()
+	_test_visit_and_coverage_semantics()
+	_test_rubric_scoring()
+	_test_frame_rate_independent_contacts()
+	_test_csv_export_valid()
+	_test_session_round_trip()
+	_test_endoscope_edge_cases()
+	_test_vr_input_defaults()
+	_test_ratchet_time_based()
+	_test_openxr_action_map()
 
 	print("")
 	if _failures.is_empty():
@@ -96,8 +115,12 @@ func _test_nearest_point_and_clamp() -> void:
 	var outside: Vector3 = on_axis + Vector3(radius * 4.0, 0.0, 0.0)
 	var clamped: Vector3 = tree.clamp_to_lumen(outside, 0.0, 0.0)
 	var after: Dictionary = tree.nearest_on_centerline(clamped)
-	_check(float(after["radial_mm"]) <= radius + 0.1,
-		"clamped point should sit inside the lumen (radial %.2f > radius %.2f)" % [after["radial_mm"], radius])
+	# Judge against the segment the clamped point actually lands on: near a
+	# bifurcation the projection can switch, and the lumen tapers along a segment.
+	var allowed_after: float = float(after["radius_mm"])
+	_check(float(after["radial_mm"]) <= allowed_after + 0.1,
+		"clamped point should sit inside the lumen it lands on (radial %.2f > radius %.2f)" % [
+			after["radial_mm"], allowed_after])
 
 	var scope_clamped: Vector3 = tree.clamp_to_lumen(outside, 0.35, 2.9)
 	var scope_after: Dictionary = tree.nearest_on_centerline(scope_clamped)
@@ -118,6 +141,13 @@ func _test_passability() -> void:
 	_check(tree.is_passable("RMB", 2.9), "therapeutic scope must pass the right main bronchus")
 	_check(not tree.is_passable("RB6a", 2.9), "subsegmental airway should be too narrow for a 5.8 mm scope")
 	_check(tree.is_passable("RB6a", 1.2), "2.4 mm scope should pass subsegmental airways")
+	# A 4.9 mm diagnostic scope must be able to enter the 5.5 mm narrow segments.
+	for label in ["RB7", "LB4", "LB5"]:
+		_check(tree.is_passable(label, 2.45), "%s should accept the default diagnostic scope" % label)
+	var reachable: Array[String] = tree.reachable_labels(2.45)
+	_check(reachable.has("RB7") and reachable.has("LB4") and reachable.has("LB5"),
+		"all narrow scored segments must be listed as reachable")
+	_check(not reachable.has("RB6a"), "subsegmental RB6a must not be reachable with a 4.9 mm scope")
 
 
 func _test_scope_insert_and_withdraw() -> void:
@@ -191,7 +221,9 @@ func _test_metrics_and_export() -> void:
 		"score must be 0-100, got %.1f" % metrics["score"])
 	_check(float(metrics["path_economy"]) <= 1.0, "path economy cannot exceed 1")
 	_check(not log.events.is_empty(), "events should be recorded")
-	_check(log.segments_visited().size() >= 1, "at least one segment should be visited")
+	_check(log.segments_visited(false).size() >= 1, "at least one segment should be visited")
+	_check(log.segments_visited(true).is_empty(),
+		"scored-only visits should exclude the oral route and trachea")
 
 	var path := "user://test_session.json"
 	_check(log.save_json(path, {"target_segments": ["TRACH"]}) == OK, "session JSON should save")
@@ -250,6 +282,24 @@ func _test_evidence_metrics() -> void:
 	})
 	_check(int(alt_metrics["structured_progress"]) == 5,
 		"a valid alternative order should score 5 progressions, got %s" % alt_metrics["structured_progress"])
+	_check(int(alt_metrics["structured_progress_max"]) == 5,
+		"a 6-label alternative order should have a max of 5 progressions, got %s" % alt_metrics["structured_progress_max"])
+	var full_alt_metrics: Dictionary = log.compute({
+		"target_segments": alt_order,
+		"inspection_order": alt_order,
+	})
+	var perfect_alt_log = ProcedureLogScript.new()
+	perfect_alt_log.start("perfect.alt", tree.name, "", order)
+	for label in alt_order:
+		perfect_alt_log.enter_segment(label)
+	perfect_alt_log.finish()
+	var perfect_alt: Dictionary = perfect_alt_log.compute({"inspection_order": alt_order})
+	_check(float(perfect_alt["score_weights"].get("sp", 0.0)) > 0.0,
+		"the sp component should be weighted by default")
+	var sp_component: float = float(perfect_alt["structured_progress"]) / float(perfect_alt["structured_progress_max"])
+	_check(sp_component >= 1.0, "a complete accepted order should earn full SP credit")
+	_check(int(full_alt_metrics["structured_progress_max"]) == 5,
+		"the alt-order max should not fall back to 17")
 
 
 func _test_lever_mapper() -> void:
@@ -397,7 +447,9 @@ func _autopilot_command(tree, scope, target: String) -> Dictionary:
 		poly.append(tree.start_of(label))
 	poly.append(tree.end_of(target))
 
-	var look := _lookahead_point(poly, scope.get_tip(), 45.0)
+	# A shorter lookahead keeps the tip centred in the parent until it reaches
+	# the carina instead of steering into the parent wall far in advance.
+	var look := _lookahead_point(poly, scope.get_tip(), 20.0)
 	var forward: Vector3 = scope.get_tip_direction()
 	var to_look: Vector3 = (look - scope.get_tip()).normalized()
 	if to_look.dot(forward) > 0.9995:
@@ -459,6 +511,586 @@ func _lookahead_point(poly: PackedVector3Array, tip: Vector3, lookahead_mm: floa
 			return a.lerp(b, (s - arc) / seg)
 		arc += seg
 	return poly[poly.size() - 1]
+
+
+# --------------------------------------------------------------------------
+# Review regression tests
+# --------------------------------------------------------------------------
+
+func _test_radius_profile_and_mesh() -> void:
+	_begin("unified radius profile and mesh")
+	var tree = _load_tree()
+	if tree == null:
+		return
+	_check(absf(tree.radius_of("RB6") - 3.25) < 0.001,
+		"RB6 mouth radius should be the data value 3.25, got %.2f" % tree.radius_of("RB6"))
+	var max_child := 0.0
+	for child in tree.child_labels.get("RB6", []):
+		max_child = maxf(max_child, tree.radius_of(str(child)))
+	_check(absf(tree.radius_end_of("RB6") - max_child) < 0.001,
+		"RB6 distal radius should derive from its widest child (%.2f), got %.2f" % [
+			max_child, tree.radius_end_of("RB6")])
+	for label in ["TRACH", "RMB", "RB6", "LB1+2", "LING"]:
+		var mid: Vector3 = tree.start_of(label).lerp(tree.end_of(label), 0.5)
+		var hit: Dictionary = tree.nearest_on_centerline(mid)
+		_check(str(hit["label"]) == label,
+			"nearest_centerline at the midpoint of %s should report that segment, got %s" % [
+				label, hit["label"]])
+		var expected: float = tree.radius_at(label, float(hit["t"]))
+		_check(absf(float(hit["radius_mm"]) - expected) < 0.01,
+			"collision radius at %s midpoint should match radius_at (%.2f vs %.2f)" % [
+				label, hit["radius_mm"], expected])
+	var mesh: ArrayMesh = AirwayMeshBuilderScript.build(
+		tree, AirwayMeshBuilderScript.default_material())
+	_check(mesh != null and mesh.get_surface_count() == 1, "mesh builder should produce one surface")
+	if mesh != null:
+		var arrays := mesh.surface_get_arrays(0)
+		var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+		_check(verts.size() > 5000, "mesh should contain a full airway, got %d vertices" % verts.size())
+	_check(absf(tree.radius_end_of("RB6a") - tree.radius_of("RB6a") * 0.92) < 0.001,
+		"a leaf segment should taper by 8%")
+
+
+func _test_endoscopic_visual_setup() -> void:
+	_begin("endoscopic lumen lighting, inward-facing wall winding and opposite steering")
+	var tree = _load_tree()
+	if tree == null:
+		return
+
+	# The wall must be front-facing from inside the lumen, otherwise Godot flips
+	# the supplied inward normals and the scope light cannot illuminate it.
+	var mesh: ArrayMesh = AirwayMeshBuilderScript.build(tree)
+	var arrays := mesh.surface_get_arrays(0)
+	var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+	var normals: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
+	var winding_checked := false
+	for i in range(0, verts.size(), 3):
+		var v0 := verts[i]
+		var v1 := verts[i + 1]
+		var v2 := verts[i + 2]
+		if v0.y < -160.0 and v0.y > -240.0 and v0.z > 0.0 \
+				and absf(v0.x) < 5.0 and absf(v1.x) < 5.0 and absf(v2.x) < 5.0:
+			var face_normal := (v1 - v0).cross(v2 - v0).normalized()
+			var supplied := (normals[i] + normals[i + 1] + normals[i + 2]).normalized()
+			var radial := Vector3(
+				(v0.x + v1.x + v2.x) / 3.0, 0.0,
+				(v0.z + v1.z + v2.z) / 3.0).normalized()
+			_check(supplied.dot(radial) < -0.5,
+				"the wall normal should point into the lumen")
+			_check(face_normal.dot(supplied) < -0.5,
+				"triangle winding must put the interior camera on the front face")
+			winding_checked = true
+			break
+	_check(winding_checked, "a trachea wall triangle should be found for the winding check")
+
+	# The mucosa shader discards wall fragments inside another large capsule so
+	# internal tube-overlap flaps do not render as walls the tip camera can
+	# cross. Check the capsule list covers the carina and carries the mesh origin.
+	var union := AirwayMeshBuilderScript.lumen_union_params(tree, Vector3(2.0, 3.0, 4.0))
+	var union_count := int(union["lumen_count"])
+	var starts: PackedVector4Array = union["lumen_a"]
+	var ends: PackedVector4Array = union["lumen_b"]
+	_check(union_count >= 9, "the union discard should cover the large junctions, got %d" % union_count)
+	_check(starts.size() == union_count and ends.size() == union_count,
+		"union capsule arrays should match lumen_count")
+	var trach_in_list := false
+	for i in starts.size():
+		var start_mm := Vector3(starts[i].x, starts[i].y, starts[i].z)
+		if start_mm.distance_to(tree.start_of("TRACH")) < 0.01 \
+				and absf(starts[i].w - tree.radius_of("TRACH")) < 0.01:
+			trach_in_list = true
+	_check(trach_in_list, "the trachea capsule should be supplied to the union discard")
+	_check((union["mesh_origin"] as Vector3).distance_to(Vector3(2.0, 3.0, 4.0)) < 0.001,
+		"the union discard should receive the mesh origin")
+
+	var main_node = MainScript.new()
+	main_node.tree = tree
+	main_node._build_scene()
+	_check(main_node._airway_mesh.material_override is ShaderMaterial,
+		"the airway should use the shared procedural mucosa shader")
+	_check(main_node._scope_camera.get_node_or_null("ScopeLight") is SpotLight3D,
+		"the scope camera should carry a tip spot light")
+	if main_node._scope_camera.get_node_or_null("ScopeLight") != null:
+		var torch: SpotLight3D = main_node._scope_camera.get_node("ScopeLight")
+		_check(torch.spot_range > 0.05 and torch.spot_range < 1.0,
+			"the scope light should be a short-range local light")
+		_check(torch.position.length() < 0.0001,
+			"the scope light must sit at the lens so close walls do not overexpose")
+		_check(torch.light_energy <= 0.2,
+			"the scope light should be subtle, got %.2f" % torch.light_energy)
+	_check(main_node._scope_light_energy(0.1) <= 0.001,
+		"the tip light must switch off when the lens is almost touching the wall")
+	_check(main_node._scope_light_energy(2.8) <= 0.04,
+		"the tip light must stay below the wall-saturation threshold at 2.8 mm")
+	_check(main_node._scope_light_energy(2.8) > 0.02,
+		"the tip light should still supply a soft fill near a wall at 2.8 mm")
+	_check(main_node._scope_light_energy(6.0) >= 0.095,
+		"the tip light should be at full strength in the centre of a wide lumen")
+	main_node.scope = EndoscopeScript.new()
+	main_node.scope.bend_axis = Vector3.RIGHT
+	var scope_up: Vector3 = main_node._scope_up(Vector3.DOWN)
+	_check(scope_up.dot(-Vector3.RIGHT) > 0.99,
+		"the endoscopic camera up should follow the shaft bend axis")
+	_check(absf(scope_up.dot(Vector3.DOWN)) < 0.001,
+		"the endoscopic camera up must stay perpendicular to the heading")
+	main_node.free()
+
+	# A and D are opposite signs of the same lever request.
+	var neg = EndoscopeScript.new()
+	neg.tree = tree
+	neg.reset()
+	for i in 170:
+		neg.advance(1.0, 0.0, 0.0, 1.0 / 90.0)
+	for i in 15:
+		neg.advance(0.5, -1.0, 0.0, 1.0 / 90.0)
+	var pos = EndoscopeScript.new()
+	pos.tree = tree
+	pos.reset()
+	for i in 170:
+		pos.advance(1.0, 0.0, 0.0, 1.0 / 90.0)
+	for i in 15:
+		pos.advance(0.5, 1.0, 0.0, 1.0 / 90.0)
+	_check(neg.get_tip().z * pos.get_tip().z < 0.0,
+		"opposite lever signs must move the tip to opposite sides")
+	_check(neg.get_tip_direction().z * pos.get_tip_direction().z < 0.0,
+		"opposite lever signs must point the tip in opposite directions")
+	var input_main = MainScript.new()
+	input_main._register_desktop_actions()
+	var left_events := InputMap.action_get_events("sim_deflect_left")
+	var right_events := InputMap.action_get_events("sim_deflect_right")
+	_check(not left_events.is_empty() and not right_events.is_empty(),
+		"A and D deflection actions should be registered")
+	if not left_events.is_empty() and not right_events.is_empty():
+		var left_key: int = (left_events[0] as InputEventKey).physical_keycode
+		var right_key: int = (right_events[0] as InputEventKey).physical_keycode
+		_check(left_key == KEY_A and right_key == KEY_D,
+			"A should trigger the left action and D the right action")
+	input_main.free()
+
+
+func _test_all_scored_segments_reachable() -> void:
+	_begin("all scored segments reachable with the default scope")
+	var tree = _load_tree()
+	if tree == null:
+		return
+	var labels: Array[String] = tree.bronchopulmonary_segments()
+	_check(labels.size() == 18, "canonical order should have 18 segments, got %d" % labels.size())
+	for label in labels:
+		var scope = _new_scope(tree)
+		scope.path = PackedVector3Array([tree.start_of(label)])
+		scope.tip_dir = tree.direction_of(label).normalized()
+		scope.bend_axis = scope._orthogonalise(Vector3.RIGHT, scope.tip_dir)
+		var report: Dictionary = scope.advance(5.0, 0.0, 0.0, 1.0 / 90.0)
+		var current: String = scope.get_current_label()
+		_check(tree.is_descendant_of(current, label),
+			"the default 4.9 mm scope should enter %s (inserted %.2f mm, ended in %s)" % [
+				label, float(report["inserted_mm"]), current])
+
+
+func _test_guidance_label() -> void:
+	_begin("guidance label uses the segment depth bracket")
+	var tree = _load_tree()
+	if tree == null:
+		return
+	_check(tree.guidance_label(50.0, "RB6") == "ENTRY",
+		"depth 50 should guide to ENTRY, got %s" % tree.guidance_label(50.0, "RB6"))
+	_check(tree.guidance_label(220.0, "RB6") == "TRACH",
+		"depth 220 should guide to TRACH, got %s" % tree.guidance_label(220.0, "RB6"))
+	_check(tree.guidance_label(244.0, "RB6") == "TRACH",
+		"depth 244 should guide to TRACH, got %s" % tree.guidance_label(244.0, "RB6"))
+	_check(tree.guidance_label(250.0, "RB6") == "RMB",
+		"depth 250 should guide to RMB, got %s" % tree.guidance_label(250.0, "RB6"))
+	_check(tree.guidance_label(260.0, "RB6") == "RMB",
+		"depth 260 should guide to RMB, got %s" % tree.guidance_label(260.0, "RB6"))
+	_check(tree.guidance_label(1000.0, "RB6") == "RB6",
+		"depth past the target should guide to the target, got %s" % tree.guidance_label(1000.0, "RB6"))
+	_check(tree.guidance_label(100.0, "NOPE") == tree.entry_label(),
+		"an unknown target should fall back to the entry")
+
+
+func _unit_tree() -> Dictionary:
+	return {
+		"schema": "bronchsim.airway_tree/1",
+		"name": "unit_tree",
+		"display_name": "Unit tree",
+		"units": "mm",
+		"tree": [
+			{"label": "R", "parent": null, "start_mm": [0, 0, 0],
+				"position_mm": [0, -10, 0], "radius_mm": 5.0, "depth_mm": 10.0},
+			{"label": "C", "parent": "R", "start_mm": [0, -10, 0],
+				"position_mm": [0, -20, 0], "radius_mm": 4.0, "depth_mm": 20.0},
+		],
+	}
+
+
+func _test_schema_contract_and_validation() -> void:
+	_begin("schema contract and anatomy validation")
+	var tree = _load_tree()
+	if tree == null:
+		return
+	var data: Variant = JSON.parse_string(FileAccess.get_file_as_string(TREE_PATH))
+	if typeof(data) != TYPE_DICTIONARY:
+		_check(false, "could not reparse anatomy JSON")
+		return
+	for node in data["tree"]:
+		node.erase("length_mm")
+		node.erase("direction")
+	var minimal = AirwayTreeScript.new()
+	_check(minimal.load_from_dict(data) == OK,
+		"a schema-minimal tree without length_mm/direction should load")
+	_check(minimal.name == "generic_adult" and minimal.display_name == "Generic adult airway",
+		"load_from_dict should populate name/display_name, got '%s'/'%s'" % [
+			minimal.name, minimal.display_name])
+	var mid: Vector3 = minimal.start_of("RMB").lerp(minimal.end_of("RMB"), 0.5)
+	var mid_depth := float(minimal.nearest_on_centerline(mid)["depth_mm"])
+	_check(absf(mid_depth - 256.0) < 1.0,
+		"RMB midpoint depth should be 256 mm without length_mm metadata, got %.1f" % mid_depth)
+	var minimal_scope = EndoscopeScript.new()
+	minimal_scope.tree = minimal
+	minimal_scope.reset()
+	_check(minimal_scope.tip_dir.distance_to(Vector3.DOWN) < 0.01,
+		"entry heading should derive from geometry when direction is absent")
+
+	var bad_units := _unit_tree()
+	bad_units["units"] = "cm"
+	var bad_units_tree = AirwayTreeScript.new()
+	_check(bad_units_tree.load_from_dict(bad_units) != OK, "non-mm units should be rejected")
+
+	var dup := _unit_tree()
+	dup["tree"].append(dup["tree"][1])
+	var dup_tree = AirwayTreeScript.new()
+	_check(dup_tree.load_from_dict(dup) != OK, "duplicate labels should be rejected")
+
+	var two_roots := _unit_tree()
+	two_roots["tree"].append({"label": "S", "parent": null, "start_mm": [5, 0, 0],
+		"position_mm": [5, -10, 0], "radius_mm": 3.0, "depth_mm": 10.0})
+	var two_root_tree = AirwayTreeScript.new()
+	_check(two_root_tree.load_from_dict(two_roots) != OK, "multiple roots should be rejected")
+
+	var missing_geometry := _unit_tree()
+	missing_geometry["tree"][1].erase("start_mm")
+	var missing_tree = AirwayTreeScript.new()
+	_check(missing_tree.load_from_dict(missing_geometry) != OK,
+		"missing required start_mm should be rejected")
+
+	# One valid root plus a parent cycle must not hang descendants_of().
+	var cyclic := _unit_tree()
+	cyclic["tree"].append({"label": "A", "parent": "B", "start_mm": [0, -20, 0],
+		"position_mm": [0, -30, 0], "radius_mm": 3.0, "depth_mm": 30.0})
+	cyclic["tree"].append({"label": "B", "parent": "A", "start_mm": [0, -30, 0],
+		"position_mm": [0, -40, 0], "radius_mm": 3.0, "depth_mm": 30.0})
+	var cycle_tree = AirwayTreeScript.new()
+	_check(cycle_tree.load_from_dict(cyclic) != OK, "a parent cycle should be rejected")
+
+
+func _test_visit_and_coverage_semantics() -> void:
+	_begin("visit accounting and coverage")
+	var tree = _load_tree()
+	if tree == null:
+		return
+	var log = ProcedureLogScript.new()
+	log.start("visit", tree.name, "", tree.bronchopulmonary_segments())
+	log.enter_segment("RB1")
+	log.enter_segment("RB2")
+	log.enter_segment("RB2")   # duplicate hook call must be ignored
+	log.enter_segment("ENTRY")
+	var metrics: Dictionary = log.compute({"target_segments": ["RB1", "RB2"], "tasks_total": 0})
+	_check(int(metrics["diagnostic_completeness"]) == 2,
+		"DC should count 2 scripted segments, got %s" % metrics["diagnostic_completeness"])
+	_check(absf(float(metrics["coverage"]) - 1.0) < 0.001,
+		"scripted entered targets should count as coverage, got %s" % metrics["coverage"])
+	_check(not metrics["segments_visited"].has("ENTRY"),
+		"scored-only segments_visited must exclude ENTRY, got %s" % [metrics["segments_visited"]])
+	_check(metrics["segments_visited_all"].has("ENTRY"),
+		"segments_visited_all should include ENTRY, got %s" % [metrics["segments_visited_all"]])
+	_check(int(metrics["segments_revisited"]) == 0 and int(metrics["revisit_events"]) == 0,
+		"duplicate enter_segment must not inflate revisits")
+	_check(absf(log.scope_radius_mm - 2.45) < 0.001,
+		"default session scope radius should match the diagnostic scope")
+
+
+func _test_rubric_scoring() -> void:
+	_begin("rubric weights, errors and tool results")
+	var tree = _load_tree()
+	if tree == null:
+		return
+	var log = ProcedureLogScript.new()
+	log.start("rubric", tree.name, "", tree.bronchopulmonary_segments())
+	log.record_task_completed("t1", 0.8)
+	log.enter_segment("RB1")
+	log.finish()
+	var normal: Dictionary = log.compute({"tasks_total": 1, "target_segments": ["RB1"]})
+	_check(float(normal["score"]) >= 0.0 and float(normal["score"]) <= 100.0,
+		"default score must be 0-100, got %.1f" % normal["score"])
+	_check(absf(float(normal["score_weights"].get("tasks", 0.0)) - 0.30) < 0.001,
+		"default task weight should be 0.30, got %s" % normal["score_weights"].get("tasks", 0.0))
+
+	var inflated: Dictionary = log.compute({
+		"tasks_total": 1,
+		"weights": {"tasks": 1.0, "sp": 1.0, "coverage": 1.0, "safety": 1.0, "efficiency": 1.0},
+	})
+	_check(float(inflated["score"]) <= 100.0,
+		"weights must be normalized so score cannot exceed 100, got %.1f" % inflated["score"])
+	var weight_sum := 0.0
+	for value in inflated["score_weights"].values():
+		weight_sum += float(value)
+	_check(absf(weight_sum - 1.0) < 0.001,
+		"score weights should sum to 1, got %.3f" % weight_sum)
+
+	var eff_log = ProcedureLogScript.new()
+	eff_log.start("eff", tree.name, "", tree.bronchopulmonary_segments())
+	eff_log.track_frame(1.0, {"inserted_mm": 100.0, "depth_mm": 100.0, "centrality": 1.0})
+	eff_log.finish()
+	var eff: Dictionary = eff_log.compute({"weights": {"efficiency": 1.0}})
+	_check(absf(float(eff["score"]) - 100.0) < 0.1,
+		"an efficiency-only rubric should score path economy, got %.1f" % eff["score"])
+
+	var free = ProcedureLogScript.new()
+	free.start("free", tree.name, "", tree.bronchopulmonary_segments())
+	free.finish()
+	var free_metrics: Dictionary = free.compute({})
+	_check(int(free_metrics["tasks_total"]) == 0,
+		"a session with no tasks should report tasks_total 0, got %s" % free_metrics["tasks_total"])
+	_check(not free_metrics["score_weights"].has("tasks"),
+		"a no-task session should omit the tasks weight")
+
+	var minor = ProcedureLogScript.new()
+	minor.start("minor", tree.name, "", tree.bronchopulmonary_segments())
+	minor.record_error("e1", "minor")
+	minor.finish()
+	var critical = ProcedureLogScript.new()
+	critical.start("critical", tree.name, "", tree.bronchopulmonary_segments())
+	critical.record_error("e1", "critical")
+	critical.finish()
+	_check(float(critical.compute({})["score"]) < float(minor.compute({})["score"]),
+		"a critical error should penalize more than a minor one")
+
+	var tools = ProcedureLogScript.new()
+	tools.start("tools", tree.name, "", tree.bronchopulmonary_segments())
+	tools.record_tool_use("suction", true)
+	tools.record_tool_use("suction", false)
+	tools.finish()
+	var tool_metrics: Dictionary = tools.compute({})
+	_check(int(tool_metrics["tools_used"].get("suction", 0)) == 1
+		and int(tool_metrics["tool_failures"].get("suction", 0)) == 1,
+		"tool successes and failures should be counted separately")
+
+
+func _test_frame_rate_independent_contacts() -> void:
+	_begin("contact episodes are frame-rate independent")
+	var tree = _load_tree()
+	if tree == null:
+		return
+	var contacts := {}
+	var travels := {}
+	for hz in [90, 30]:
+		var scope = _new_scope(tree)
+		var log = ProcedureLogScript.new()
+		log.start("rate%d" % hz, tree.name, "", tree.bronchopulmonary_segments())
+		var frames: int = hz * 2
+		for i in frames:
+			var report: Dictionary = scope.advance(60.0 / float(hz), 1.0, 0.0, 1.0 / float(hz))
+			log.track_frame(1.0 / float(hz), report)
+		log.finish()
+		var metrics: Dictionary = log.compute({"tasks_total": 0, "target_segments": ["TRACH"]})
+		contacts[hz] = int(metrics["wall_contacts"])
+		travels[hz] = float(metrics["travel_mm"])
+		print("  frame-rate probe hz=%d contacts=%d travel=%.1f" % [hz, contacts[hz], travels[hz]])
+	_check(absi(int(contacts[90]) - int(contacts[30])) <= 1,
+		"the same motion at 90 Hz and 30 Hz should give the same contact episodes (%d vs %d)" % [
+			contacts[90], contacts[30]])
+	_check(absf(float(travels[90]) - float(travels[30])) < 10.0,
+		"travel should be ~frame-rate independent (%.1f vs %.1f mm)" % [travels[90], travels[30]])
+
+
+func _test_csv_export_valid() -> void:
+	_begin("CSV payload stays valid JSON")
+	var tree = _load_tree()
+	if tree == null:
+		return
+	var log = ProcedureLogScript.new()
+	log.start("csv", tree.name, "", tree.bronchopulmonary_segments())
+	log.enter_segment("RB1")
+	log.record_note("a \"quoted\", note with a newline\nsecond line")
+	log.finish()
+	var path := "user://test_events.csv"
+	_check(log.save_events_csv(path) == OK, "event CSV should save")
+	var text := FileAccess.get_file_as_string(path)
+	var lines := text.split("\n", false)
+	_check(lines.size() >= 2 and lines[0] == "t_s,kind,payload_json", "CSV header should be present")
+	var found := false
+	for line in lines:
+		if line.contains(",note,"):
+			var first_quote := line.find("\"")
+			var last_quote := line.rfind("\"")
+			var payload := line.substr(first_quote + 1, last_quote - first_quote - 1).replace("\"\"", "\"")
+			var parsed: Variant = JSON.parse_string(payload)
+			_check(typeof(parsed) == TYPE_DICTIONARY and str(parsed.get("text", "")).contains("quoted"),
+				"unquoted CSV payload should be valid JSON, got %s" % payload)
+			found = true
+	_check(found, "CSV should contain the note event")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+
+
+func _test_session_round_trip() -> void:
+	_begin("session JSON can be loaded and re-scored")
+	var tree = _load_tree()
+	if tree == null:
+		return
+	var log = ProcedureLogScript.new()
+	log.start("roundtrip", tree.name, "learner-42", tree.bronchopulmonary_segments())
+	var scope = _new_scope(tree)
+	for i in 200:
+		var report: Dictionary = scope.advance(2.0, 0.4, 0.0, 1.0 / 90.0)
+		log.track_frame(1.0 / 90.0, report)
+	log.record_task_completed("reach_trachea", 0.8)
+	log.record_tool_use("suction", true)
+	log.record_tool_use("suction", false)
+	log.record_error("wall_strike", "major")
+	log.record_finding("carina_ok", "TRACH", "carina normal")
+	log.record_note("hello")
+	log.finish()
+	var rubric := {
+		"target_segments": ["TRACH", "RMB", "RB6"],
+		"tasks_total": 1,
+		"mastery_score": 80.0,
+	}
+	var before: Dictionary = log.compute(rubric)
+	var path := "user://test_roundtrip.json"
+	_check(log.save_json(path, rubric) == OK, "session JSON should save")
+	var loaded = ProcedureLogScript.new()
+	_check(loaded.load_json(path) == OK, "session JSON should load")
+	var after: Dictionary = loaded.compute(rubric)
+	for key in [
+		"duration_s", "max_depth_mm", "travel_mm", "path_economy",
+		"diagnostic_completeness", "diagnostic_completeness_max",
+		"structured_progress", "structured_progress_max",
+		"segments_revisited", "revisit_events", "mid_lumen_fraction",
+		"wall_contacts", "wall_contact_mm", "coverage",
+		"tasks_completed", "tasks_total", "task_quality_mean", "score",
+		"segments_visited", "segments_visited_all", "errors",
+		"tools_used", "tool_failures", "score_weights",
+	]:
+		if key in ["segments_visited", "segments_visited_all"]:
+			# Derived from a dictionary, whose key order JSON may change; the
+			# set of visited segments is what matters.
+			var before_sorted: Array = before[key].duplicate()
+			var after_sorted: Array = after[key].duplicate()
+			before_sorted.sort()
+			after_sorted.sort()
+			_check(before_sorted == after_sorted,
+				"round-trip metric %s changed: before=%s after=%s" % [
+					key, before_sorted, after_sorted])
+		else:
+			_check(str(before[key]) == str(after[key]),
+				"round-trip metric %s changed: before=%s after=%s" % [
+					key, before[key], after[key]])
+	_check(loaded.events.size() == log.events.size(), "round-trip event count should match")
+	_check(loaded.events.size() > 1 and str(loaded.events[0]["kind"]) == "session_start",
+		"round-trip events should start with session_start")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+
+
+func _test_endoscope_edge_cases() -> void:
+	_begin("endoscope edge cases")
+	var tree = _load_tree()
+	if tree == null:
+		return
+	var bare = EndoscopeScript.new()
+	var bare_report: Dictionary = bare.advance(5.0, 0.0, 0.0, 1.0 / 90.0)
+	_check(float(bare_report["inserted_mm"]) == 0.0 and not bool(bare_report["blocked"]),
+		"advance() with no tree should return a safe zero report")
+
+	var scope = _new_scope(tree)
+	var from := Vector3(0, -1, 0)
+	var to := Vector3(0, 1, 0)
+	var turned: Vector3 = scope._rotate_toward(from, to, deg_to_rad(10.0))
+	_check(absf(rad_to_deg(from.angle_to(turned)) - 10.0) < 0.5,
+		"an antiparallel target must still respect the rotation-rate limit, turned %.1f deg" %
+			rad_to_deg(from.angle_to(turned)))
+
+	scope.reset()
+	for i in 50:
+		scope.advance(1.0, 0.0, 0.0, 1.0 / 90.0)
+	var body: PackedVector3Array = scope.get_body()
+	_check(body.size() >= 2, "the body should be resampled while inserted")
+	_check(body[0].distance_to(tree.start_of("ENTRY")) <= scope.node_spacing_mm + 0.01,
+		"the body should begin within one sample spacing of the entry")
+	_check(body[body.size() - 1].distance_to(scope.get_tip()) < 0.5,
+		"the body should end at the tip")
+	scope.advance(-1000.0, 0.0, 0.0, 1.0 / 90.0)
+	_check(scope.get_tip().distance_to(tree.start_of("ENTRY")) < 0.01,
+		"full withdrawal should return to the entry")
+	_check(scope.tip_dir.distance_to(tree.direction_of(tree.entry_label())) < 0.01,
+		"full withdrawal should restore the entry heading")
+
+
+func _test_vr_input_defaults() -> void:
+	_begin("VR input adapter defaults")
+	var input = VRScopeInputScript.new()
+	_check(input.joystick_axis == JOY_AXIS_LEFT_X,
+		"the prop HID axis should be X (firmware Joystick.x), got %d" % input.joystick_axis)
+	_check(input.pad_action == "primary", "the pad action should be 'primary'")
+	_check(input.grip_click_action == "grip_click", "the Vive squeeze action should be 'grip_click'")
+	_check(VRScopeInputScript.looks_like_prop("Pico 2 W"), "a Pico device should be recognised as a prop")
+	_check(not VRScopeInputScript.looks_like_prop("Xbox Series Controller"),
+		"a generic gamepad must not be treated as the prop")
+	_check(not VRScopeInputScript.looks_like_prop("Generic USB Joystick"),
+		"a generic USB joystick must not hijack the lever")
+	var out: Dictionary = input.update(0.016)
+	_check(float(out["insert_mm"]) == 0.0 and float(out["lever"]) == 0.0,
+		"update without controllers should return neutral input")
+	_check(not input._warned, "first frame must not emit a false bindings warning")
+	var main_node = MainScript.new()
+	_check(main_node.scene_offset.y > 0.5 and main_node.scene_offset.z < 0.0,
+		"the VR/desktop scene must be anchored above the floor and in front of the user")
+	main_node.free()
+	_check(GameplayCaptureScript != null, "the desktop gameplay capture script must parse")
+
+
+func _test_ratchet_time_based() -> void:
+	_begin("insertion ratchet is time-based")
+	var ratchet = InsertionRatchetScript.new()
+	var axis := Vector3(0, 0, -1)
+	ratchet.reset(Vector3.ZERO)
+	var fast90: float = ratchet.step(Vector3(0, 0, -0.5), axis, true, 1.0 / 90.0)
+	_check(absf(fast90 - ratchet.max_step_mm) < 0.01,
+		"a 90 Hz flick should clamp to max_step_mm, got %.2f" % fast90)
+	ratchet.reset(Vector3.ZERO)
+	var fast30: float = ratchet.step(Vector3(0, 0, -0.5), axis, true, 1.0 / 30.0)
+	_check(absf(fast30 - ratchet.max_step_mm * 3.0) < 0.1,
+		"a 30 Hz frame should allow 3x the per-tick clamp, got %.2f" % fast30)
+
+
+func _test_openxr_action_map() -> void:
+	_begin("committed OpenXR action map binds the Vive wands")
+	var resource: Resource = ResourceLoader.load("res://openxr_action_map.tres")
+	_check(resource != null and resource is OpenXRActionMap,
+		"res://openxr_action_map.tres should load as an OpenXRActionMap")
+	if resource == null or not (resource is OpenXRActionMap):
+		return
+	var map: OpenXRActionMap = resource
+	_check(map.find_action_set("godot") != null, "the Godot action set should exist")
+	var profile = map.find_interaction_profile("/interaction_profiles/htc/vive_controller")
+	_check(profile != null, "the Vive controller interaction profile should be present")
+	if profile == null:
+		return
+	var bound := {}
+	for binding in profile.get_bindings():
+		if binding.action != null and str(binding.action.get_name()) != "":
+			bound[str(binding.action.get_name())] = str(binding.binding_path)
+	_check(bound.has("primary") and str(bound["primary"]).contains("trackpad"),
+		"primary should bind the Vive trackpad")
+	_check(bound.has("grip_click") and str(bound["grip_click"]).contains("squeeze/click"),
+		"grip_click should bind the Vive squeeze click")
+	_check(bound.has("trigger") and str(bound["trigger"]).contains("trigger/value"),
+		"trigger should bind the Vive trigger value")
+	_check(bound.has("default_pose") and str(bound["default_pose"]).contains("aim/pose"),
+		"default_pose should bind the Vive aim pose")
+	_check(bound.has("aim_pose") and str(bound["aim_pose"]).contains("aim/pose"),
+		"aim_pose should bind the Vive aim pose")
+	_check(bound.has("haptic") and str(bound["haptic"]).contains("output/haptic"),
+		"haptic should bind the Vive haptic output")
 
 
 # --------------------------------------------------------------------------

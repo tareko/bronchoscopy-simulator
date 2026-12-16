@@ -10,16 +10,18 @@ Order is chosen so the riskiest assumptions fail early.
 - [x] Scope kinematics: lever + torque + insertion, lumen clamping, wall slide
 - [x] Event-sourced metrics with DC, SP, PT, AIT, wall contacts
 - [x] Desktop mode, procedural airway mesh, OpenXR bootstrap
-- [x] 46 headless checks including a scripted navigation autopilot and CI
+- [x] 238 headless checks including a scripted navigation autopilot and CI
 
 ## M1 — VR interaction (next)
 
 - [x] Printed scope prop designed: lever + AS5600 + Tracker shoe (`hardware/prop`)
 - [ ] Build and dry-fit the printed prop; measure the real lever throw
 - [x] 3-DoF headset detection at startup (`src/xr/tracking_sanity.gd`, unit-tested)
-- [ ] OpenXR action map binding `/interaction_profiles/htc/vive_controller` **and**
-      `/user/vive_tracker_htcx/role/handheld_object` (Godot's default map omits both),
-      with a pinned Godot version
+- [x] OpenXR action map binding `/interaction_profiles/htc/vive_controller`
+      (committed as `openxr_action_map.tres`); Godot default map omits it
+- [ ] OpenXR action map binding `/user/vive_tracker_htcx/role/handheld_object`
+      for the printed prop's Tracker (Godot's default map omits it; still hardware-untested)
+- [ ] Pin the Godot version used for hardware builds with the action map
 - [x] Wand-only input: ratcheted insertion, trackpad lever, wrist torque
       (`src/input/*`, `src/xr/vr_scope_input.gd`) — implemented and unit-tested,
       **not yet run on hardware**

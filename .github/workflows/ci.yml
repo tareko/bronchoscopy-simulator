@@ -6,8 +6,12 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 env:
   GODOT_VERSION: "4.7.2"
+  GODOT_SHA256: "cadd3204e728a35d3f13adb7fd0d7902636b79f6b95c40c265eb73b6c35329e4"
 
 jobs:
   tests:
@@ -21,18 +25,43 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends unzip ca-certificates
 
-      - name: Fetch Godot
+      - name: Cache Godot
+        id: godot-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/godot
+          key: godot-${{ runner.os }}-${{ env.GODOT_VERSION }}-${{ env.GODOT_SHA256 }}
+
+      - name: Fetch and verify Godot
+        if: steps.godot-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
+          mkdir -p "$HOME/.cache/godot"
           curl -sSL -o godot.zip \
             "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+          echo "${GODOT_SHA256}  godot.zip" | sha256sum -c -
           unzip -q godot.zip
-          mv "Godot_v${GODOT_VERSION}-stable_linux.x86_64" godot
-          chmod +x godot
-          ./godot --version
+          mv "Godot_v${GODOT_VERSION}-stable_linux.x86_64" "$HOME/.cache/godot/godot"
+          chmod +x "$HOME/.cache/godot/godot"
 
-      - name: Regenerate anatomy and verify it is committed state
+      - name: Install Godot on PATH
         run: |
+          set -euo pipefail
+          chmod +x "$HOME/.cache/godot/godot"
+          mkdir -p "$HOME/.local/bin"
+          ln -sf "$HOME/.cache/godot/godot" "$HOME/.local/bin/godot"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          godot --version
+
+      - name: Static checks (shell and Python syntax)
+        run: |
+          set -euo pipefail
+          bash -n scripts/run.sh tools/render_demo.sh tools/render_gameplay.sh hardware/prop/build.sh
+          python3 -m py_compile tools/gen_anatomy/generate_generic_tree.py hardware/prop/validate_stl.py
+
+      - name: Regenerate anatomy and verify committed state
+        run: |
+          set -euo pipefail
           python3 tools/gen_anatomy/generate_generic_tree.py \
             --out assets/anatomy/generic_adult.json
           git diff --exit-code assets/anatomy/generic_adult.json
@@ -41,10 +70,65 @@ jobs:
         run: python3 hardware/prop/validate_stl.py hardware/prop/stl
 
       - name: Import project
-        run: ./godot --headless --path . --editor --quit
+        run: godot --headless --path . --editor --quit
 
-      - name: Run test suite
-        run: ./godot --headless --path . --script tests/run_tests.gd
+      - name: Run test suite (fail on script errors)
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          set +e
+          godot --headless --path . --script tests/run_tests.gd >"$log" 2>&1
+          status=$?
+          set -e
+          cat "$log"
+          test "$status" -eq 0
+          if grep -E "SCRIPT ERROR|Parse Error|Failed to load script" "$log"; then
+            echo "::error::Script errors detected in test output"
+            exit 1
+          fi
+          count="$(grep -oE 'PASS +[0-9]+ checks' "$log" | awk '{print $2}' | tail -1)"
+          grep -q "tests-${count}%20passing" README.md \
+            || { echo "::error::README test badge is stale (actual ${count})"; exit 1; }
+          grep -q "${count} headless checks" docs/09-roadmap.md \
+            || { echo "::error::docs/09 test count is stale (actual ${count})"; exit 1; }
 
       - name: Smoke-run the scene
-        run: ./godot --headless --path . --quit-after 120
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          set +e
+          godot --headless --path . --quit-after 120 >"$log" 2>&1
+          status=$?
+          set -e
+          cat "$log"
+          test "$status" -eq 0
+          if grep -E "SCRIPT ERROR|Parse Error|Failed to load script" "$log"; then
+            echo "::error::Script errors detected in scene smoke run"
+            exit 1
+          fi
+
+      - name: VR startup fallback (no runtime available)
+        run: |
+          set -euo pipefail
+          log="$(mktemp)"
+          set +e
+          timeout 60 godot --headless --path . --xr-mode on --quit-after 5 >"$log" 2>&1
+          status=$?
+          set -e
+          cat "$log"
+          test "$status" -eq 0
+          if grep -E "SCRIPT ERROR|Parse Error|Failed to load script" "$log"; then
+            echo "::error::Script errors detected in VR fallback run"
+            exit 1
+          fi
+          grep -q "XR: no OpenXR interface (desktop mode)" "$log" \
+            || { echo "::error::App did not fall back to desktop mode"; exit 1; }
+
+      - name: Verify session autosave on quit
+        run: |
+          set -euo pipefail
+          session_dir="$HOME/.local/share/godot/app_userdata/Bronchoscopy Simulator/sessions"
+          test -n "$(find "$session_dir" -name 'session_*.json' -print -quit)" \
+            || { echo "::error::No session JSON was saved on quit"; exit 1; }
+          test -n "$(find "$session_dir" -name 'session_*_events.csv' -print -quit)" \
+            || { echo "::error::No session CSV was saved on quit"; exit 1; }

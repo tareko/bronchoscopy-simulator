@@ -30,8 +30,8 @@ python3 tools/gen_anatomy/generate_generic_tree.py --out assets/anatomy/variant_
 ```
 
 Different seeds change subsegmental fan-out and branch angles. The generator
-asserts laterality, depth monotonicity and scope reachability, so a bad edit
-fails loudly.
+asserts laterality, positive/bounded depths and scope reachability (every scored
+segment enterable by the default 4.9 mm scope), so a bad edit fails loudly.
 
 Anatomical **variety** is the one design feature with a positive RCT behind it
 (see docs/01), so shipping several labelled variants is a priority, with
@@ -57,7 +57,17 @@ CT-derived cases as the real answer.
 ```
 
 The engine needs only `label`, `parent`, `start_mm`, `position_mm`, `radius_mm`,
-`depth_mm` and `scored`. Anything else is metadata that survives a round trip.
+`depth_mm` and `scored`. Anything else is metadata that survives a round trip;
+`direction` and `length_mm` are optional (heading is derived from geometry and
+start depth from the parent depth when they are absent).
+
+`radius_mm` is the lumen radius at the segment **mouth** (proximal end). The
+distal radius is derived from the widest child's mouth radius, or by an 8 % taper
+for a terminal branch. The procedural mesh and the collision model both call
+`AirwayTree.radius_at()`, so the visible wall and the collision wall agree along
+each segment. Validation rejects non-mm units, duplicate labels, missing
+geometry, multiple roots and parent cycles; the generator additionally asserts
+that every scored segment is enterable with the default 4.9 mm scope.
 
 ## CT pipeline (designed, not yet implemented)
 

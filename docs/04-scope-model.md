@@ -54,7 +54,7 @@ Per frame, given `insert_mm`, `lever` (−1..1) and `roll_deg`:
 | Simplification | Why | Cost |
 | --- | --- | --- |
 | Tip heading is a vector, not a bendable rod | stable, cheap, testable | no true minimum bend radius for the distal 5 cm; a 180° curl-back is impossible |
-| Lumen = capsules around the centreline | analytic queries, branch identity for scoring | no carpal spurs, no wall deformation, no mucosal texture |
+| Lumen = capsules around the centreline | analytic queries, branch identity for scoring | no carpal spurs, no wall deformation; the mucosa is procedural shading, not patient texture or vascular detail |
 | Wall slide bias | playability at bifurcations | slightly "helpful"; expert mode sets it to ~0.2 |
 | Contact force is a distance proxy | no force sensor | haptics are qualitative |
 | Single scope radius | simpler collision | no tool-dependent stiffness (forceps stiffen the scope in reality) |
@@ -66,17 +66,18 @@ API (`advance()`, `get_tip()`, `get_body()`), so nothing else changes.
 ## Input mapping on HTC Vive wands
 
 The original Vive wands have: trigger, grip, trackpad, menu button, and 6-DoF
-pose. Mapping (planned for the VR layer):
+pose. The implementable wand subset is in `src/xr/vr_scope_input.gd`; tools and
+menus are still planned:
 
 | Action | Wand input | Notes |
 | --- | --- | --- |
-| Insert / withdraw | Move the controller along its own forward axis while holding **grip** | "Scope-follows-hand" ratchet: because a room-scale arm cannot push 30 cm continuously, the insertion anchor re-zeroes when grip is released. |
-| Tip deflection | **Trackpad Y** | Absolute lever position, matching the real lever (spring-centred). |
-| Shaft torque | **Trackpad X** or physical wrist rotation | Both accepted; wrist rotation of the controller is the more transferable cue. |
-| Suction | **Trigger**, held | Continuous, with a suction sound and secretion removal. |
-| Tool deploy/act | **Trigger** when a tool is loaded | Forceps open/close, needle advance, brush. |
-| Tool switch | **Menu** | Radial tool selector. |
-| Reset / pause | **Grip + Menu** | Confirmation panel. |
+| Insert / withdraw | Move the controller along its own forward axis while holding **grip** | "Scope-follows-hand" ratchet: because a room-scale arm cannot push 30 cm continuously, the insertion anchor re-zeroes when grip is released. Implemented via the `grip_click` action on Vive. |
+| Tip deflection | **Trackpad Y** | Absolute lever position, matching the real lever (spring-centred). Implemented via the `primary` action. |
+| Shaft torque | physical **wrist rotation** about the wand's forward axis | Implemented. Trackpad X torque was considered but is not implemented. |
+| Suction | **Trigger**, held | Planned; the `trigger` action is bound and reserved. |
+| Tool deploy/act | **Trigger** when a tool is loaded | Planned. |
+| Tool switch | **Menu** | Planned. |
+| Reset / pause | **Grip + Menu** | Planned; desktop reset is the R key. |
 
 Rumble = wall contact magnitude (pulse width proportional to clamp distance,
 capped at 40 ms to stay below the Vive's continuous-vibration threshold).
@@ -100,7 +101,7 @@ carrying a Vive Tracker.
 | Axis | Sensor | Maps to |
 | --- | --- | --- |
 | Lever deflection | AS5600 magnetic encoder, 12-bit, non-contact | `lever`, −1 … +1 |
-| Torque / wrist rotation | Tracker 6-DoF pose, rotation about the handle axis | `roll_deg` |
+| Torque / wrist rotation | Tracker 6-DoF pose, rotation about the handle axis | `roll_deg` — **planned**; the current input adapter still reads the scope-hand controller's rotation |
 | Insertion | not instrumented in Mk1 | clutch + scaled hand motion |
 
 Design choices worth knowing:
@@ -128,10 +129,10 @@ The prop is an optional upgrade, not a prerequisite.
 
 | Action | Wand input | Implementation |
 | --- | --- | --- |
-| Insert / withdraw | hold **grip** on the scope hand and move it along its own forward axis | `src/input/insertion_ratchet.gd` — 2.5× scaling, 6 mm per-frame clamp, re-anchors every frame so repositioning never inserts |
+| Insert / withdraw | hold **grip** on the scope hand and move it along its own forward axis | `src/input/insertion_ratchet.gd` — 2.5× scaling, 6 mm per 90 Hz tick (scaled by dt), re-anchors every frame so repositioning never inserts |
 | Deflection | **trackpad Y** on the lever hand | `src/scope/lever_mapper.gd` — deadzone, inversion, response curve |
 | Shaft torque | **wrist rotation** about the wand's forward axis | `src/input/torque_tracker.gd` — signed roll relative to the pose captured when the grip was pressed |
-| Suction / tools | trigger (M1 tools) | — |
+| Suction / tools | trigger (planned) | The `trigger` action is bound in the committed map and reserved. |
 
 Why this is the default rather than a fallback:
 
@@ -153,9 +154,12 @@ What wand-only mode loses, and how the prop fixes it:
 | Absolute torque reference | Tracker gives the handle's true orientation |
 | Insertion feel | still not instrumented; a rail is Mk2 |
 
-If a joystick is connected, `VRScopeInput` assumes it is the prop's AS5600
-controller and takes over the deflection lever automatically; nothing else
-changes. `scripts/run.sh` needs no flags either way.
+`VRScopeInput` treats a connected joystick as the printed prop's HID controller
+only when its device name matches a prop hint (Pico/RP2040/AS5600/prop/…), or
+when `BRONCHSIM_JOYSTICK=<device index>` is set; a generic gamepad is ignored so
+it cannot hijack the trackpad lever. The firmware sends the lever on HID axis X
+(`JOY_AXIS_LEFT_X`). `scripts/run.sh` needs no flags either way. The prop's
+Tracker pose is not yet read by the input adapter.
 
 ## Measured requirements for a haptic instrument
 
@@ -223,11 +227,13 @@ stereo view.
 
 - **Units:** world scale 1 unit = 1 m; anatomy is authored in mm and scaled by
   1e-3 at the mesh node, so 30 cm of insertion is 30 cm of hand travel.
-- **Entry pose:** the mouth/hand anchor is placed 40 cm in front of the user at
-  chest height, so pushing forward matches the real posture.
+- **Entry pose:** the airway root is placed at chest height, 40 cm in front of
+  the user (`scene_offset` in `src/main.gd`: default y = 1.25 m, z = −0.40 m),
+  so pushing forward matches the real posture. The XR reference space is Stage
+  (floor-level), so this offset is what keeps the airway off the floor.
 - **Comfort:** no camera motion except what the user's body does (the scope
-  camera is the HMD); vignette optional during rapid head turns; the endoscopic
-  view is a world-space texture panel approach for seated play, and full
-  immersive view for standing play.
-- **Seated vs standing:** both supported; standing needs a 2×2 m play space and
-  the ratchet mapping; seated uses the panel view.
+  camera is the HMD). Planned: vignette during rapid head turns and a seated
+  world-space endoscopic texture panel.
+- **Seated vs standing:** the standing immersive view is implemented; seated
+  panel view is still planned. Standing needs a 2×2 m play space and the ratchet
+  mapping.

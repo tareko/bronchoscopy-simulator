@@ -13,8 +13,8 @@ physical scope interface is what gives commercial trainers their fidelity
 | Axis | Sensor | Maps to |
 | --- | --- | --- |
 | Deflection lever | AS5600 magnetic encoder (12-bit, non-contact) | `lever` in `Endoscope.advance()`, −1 … +1 |
-| Shaft torque | Vive Tracker 6-DoF pose | `roll_deg` (rotation about the handle's long axis) |
-| Hand position | Vive Tracker 6-DoF pose | hand anchor / clutch reference |
+| Shaft torque | Vive Tracker 6-DoF pose | `roll_deg` (planned; the current input adapter reads the scope-hand wand's wrist rotation instead) |
+| Hand position | Vive Tracker 6-DoF pose | hand anchor / clutch reference (planned) |
 | Insertion | **not** on the prop in Mk1 | clutch + scaled hand motion, or the wand in the other hand |
 
 Mk1 deliberately has no buttons: it is a passive prop plus one real instrument
@@ -126,21 +126,28 @@ jstest /dev/input/js0          # watch axis 0 while moving the lever
 2. On first boot the firmware prints `CALIBRATION: sweep the lever to both stops
    (8 s)` on the serial port (115200 baud).
 3. Sweep the lever fully both ways until it prints `calibration saved`.
-4. Re-calibrate at any time by erasing flash: hold the lever fully forward while
-   resetting, or send `#` … see the firmware's `start_calibration()`.
+4. Re-calibrate at any time: hold the lever fully forward while resetting (the
+   firmware detects a > 0.8 forward reading at boot), or send `#` over serial
+   while running. No flash erase is needed.
 
-The firmware applies a ±3 % deadzone around centre and clamps to the calibrated
-span, so the simulator receives a clean −1 … +1.
+The firmware applies a ±3 % deadzone around centre, rescales the remaining travel
+so the deadzone edge maps to 0 and full travel to ±1, and handles the 12-bit
+sensor's wrap (4095→0) safely, so the simulator receives a clean −1 … +1.
 
 ## Using it in the simulator
 
-1. `jstest` shows the axis moving; note the device number.
-2. In Godot, map the axis to the `scope_deflect` action, or feed it straight into
-   `Endoscope.advance(insert_mm, lever, roll_deg, dt)` through the input adapter
-   (M1 work). `src/scope/lever_mapper.gd` handles deadzone, inversion and clamp.
-3. Mount the Tracker on the shoe and use its pose for `roll_deg`: measure the
-   handle's long axis in Tracker space once, then the difference between the
-   current and reference rotation about that axis is the torque input.
+1. `jstest` shows axis 0 moving; note the device number.
+2. `VRScopeInput` auto-detects the prop when its HID name contains a prop hint
+   (Pico/RP2040/AS5600/prop/Arduino/joystick) and reads axis 0
+   (`JOY_AXIS_LEFT_X`). A generic gamepad is ignored. If your device has an
+   unrecognised name, set `BRONCHSIM_JOYSTICK=<device index>` in the
+   environment. `src/scope/lever_mapper.gd` handles deadzone, inversion and
+   clamp.
+3. **Tracker pose is not yet wired into the input adapter.** Planned: mount the
+   Tracker on the shoe and use its pose for `roll_deg` — measure the handle's
+   long axis in Tracker space once, then the difference between the current and
+   reference rotation about that axis. Until then the adapter reads the
+   scope-hand wand controller's wrist rotation, as in wand-only mode.
 
 ## Known limitations (Mk1)
 

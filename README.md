@@ -5,11 +5,11 @@ Open-source virtual-reality bronchoscopy training for Linux and OpenXR headsets
 metrics/debrief system designed around published bronchoscopy assessment tools.
 
 **Status: v0.1 — research + engine core.** The airway data model, scope
-kinematics, metrics log, procedural airway renderer and headless test suite work
-today. The VR interaction layer, cases and debrief UI are the current build
-target (see [docs/09-roadmap.md](docs/09-roadmap.md)).
+kinematics, metrics log, procedural airway renderer, headless test suite and VR
+input adapter work today. The cases and debrief UI are the current build target
+(see [docs/09-roadmap.md](docs/09-roadmap.md)).
 
-[![tests](https://img.shields.io/badge/tests-46%20passing-brightgreen)](tests/run_tests.gd)
+[![tests](https://img.shields.io/badge/tests-238%20passing-brightgreen)](tests/run_tests.gd)
 [![licence](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
 
 ---
@@ -21,6 +21,17 @@ target (see [docs/09-roadmap.md](docs/09-roadmap.md)).
 34 s, 1080p30, rendered frame-by-frame from the simulator itself
 (`./tools/render_demo.sh`) — not a screen recording. The still is a poster
 frame; click for the MP4.
+
+### Desktop gameplay capture
+
+[![desktop gameplay](media/desktop-gameplay-poster.png)](media/desktop-gameplay.mp4)
+
+10 s, 1080p30, captured from the shipping desktop scene (`main.tscn`) by
+`./tools/render_gameplay.sh`: external preview → endoscopic navigation down the
+trachea to RB6 → external preview of the travelled scope path, with the live
+segment/depth/clearance HUD. It runs the real `Endoscope`, airway collision and
+`ProcedureLog`; no headset is involved. The still is a poster frame; click for
+the MP4.
 
 ## Why
 
@@ -52,14 +63,17 @@ upgrade, not a requirement. Wand mapping: grip + push to insert, trackpad Y for
 deflection, wrist roll for torque (details in
 [docs/04](docs/04-scope-model.md#wand-only-mode-the-default)).
 
-Desktop controls: `W`/`S` push and pull the scope, `A`/`D` deflect the tip,
-`Q`/`E` torque the shaft, `R` reset, `Tab` toggles between the external preview
-camera and the endoscopic view.
+Desktop controls: `W`/`S` push and pull the scope, `A`/`D` deflect the tip
+left/right, `Q`/`E` torque the shaft (rolling the view with the bend plane),
+`R` reset (finishes and exports the previous session
+to `user://sessions/` as JSON + CSV), `Tab` toggles between the external preview
+camera and the endoscopic view. Quitting also saves the session.
 
-OpenXR is deliberately **off** in `project.godot`: with no runtime installed the
-engine otherwise pops an "OpenXR was requested but failed to start" alert on
-every launch. Enable it per run with `--vr`, or tick *Project Settings → XR →
-OpenXR → Enabled* while the headset is connected.
+OpenXR is deliberately **off** in `project.godot` so the project opens and runs
+on a desktop with no headset. Enable it per run with `--vr` (which passes
+`--xr-mode on`), or tick *Project Settings → XR → OpenXR → Enabled* while the
+headset is connected. The startup alert is disabled, so if no runtime answers the
+app logs a warning and falls back to desktop mode instead of blocking on a modal.
 
 ### Headless tests
 
@@ -67,9 +81,12 @@ OpenXR → Enabled* while the headset is connected.
 godot --headless --path . --script tests/run_tests.gd
 ```
 
-46 checks covering anatomy loading, laterality, lumen clamping, passability,
-insertion/withdrawal, blocking, DC/SP metrics, and a scripted autopilot that
-navigates to the right lower lobe's superior segment (RB6).
+238 checks covering anatomy loading and validation, laterality, lumen clamping,
+passability and reachability of every scored segment, mesh/collision agreement,
+insertion/withdrawal, blocking, DC/SP metrics and rubric scoring, session
+round-trip export, VR input defaults, the committed OpenXR action map, and a
+scripted autopilot that navigates to the right lower lobe's superior segment
+(RB6).
 
 ## Current capabilities
 
@@ -77,13 +94,13 @@ navigates to the right lower lobe's superior segment (RB6).
 | --- | --- |
 | Bronchial tree model (85 segments, Boyden nomenclature, depths from incisors) | working |
 | Lumen-aware scope kinematics (lever + torque + insertion, wall contact) | working |
-| Procedural airway mesh (runtime, no binary assets) | working |
-| Session event log, metrics, rubric scoring, JSON/CSV export | working |
-| Desktop preview mode + keyboard control | working |
+| Procedural airway mesh with mucosa shading and a scope-tip headlight (runtime, no binary assets) | working |
+| Session event log, metrics, rubric scoring, JSON/CSV export, autosave on quit/reset, re-loadable session | working |
+| Desktop preview mode + keyboard control (with visible scope path/tip) | working |
 | 3D-printable scope prop: spring lever, AS5600, Tracker shoe | designed (STLs committed) |
 | Lever mapping (deadzone/invert/expo) with tests | working |
-| Wand-only VR input: ratcheted insertion, trackpad lever, wrist torque | implemented (needs hardware test) |
-| Optional printed prop: auto-detected as the lever source | implemented |
+| Wand-only VR input: ratcheted insertion, trackpad lever, wrist torque; OpenXR action map committed | implemented (needs hardware test) |
+| Optional printed prop: joystick lever auto-detected (Tracker pose not yet wired) | partially implemented |
 | Eight cases, guidance/minimap, debrief UI | next |
 | CT → airway pipeline (3D Slicer + TotalSegmentator) | designed, not implemented |
 | Instructor/observer view, AppImage/Flatpak packaging | planned |
@@ -100,7 +117,7 @@ src/main.gd            desktop entry point and VR bootstrap
 hardware/prop/         printable scope prop: OpenSCAD source, STLs, firmware, BOM
 tests/run_tests.gd     dependency-free headless suite
 tools/gen_anatomy/     procedural airway generator
-tools/ct_pipeline/     DICOM → airway graph (designed; see docs/06)
+tools/ct_pipeline/     DICOM → airway graph (planned, not yet in the repo; see docs/06)
 ```
 
 ## Design documents

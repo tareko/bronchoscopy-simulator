@@ -10,7 +10,6 @@ extends Node3D
 
 const AirwayTreeScript := preload("res://src/anatomy/airway_tree.gd")
 const EndoscopeScript := preload("res://src/scope/endoscope.gd")
-const ProcedureLogScript := preload("res://src/metrics/procedure_log.gd")
 const TREE_PATH := "res://assets/anatomy/generic_adult.json"
 const MM := 0.001
 
@@ -22,7 +21,6 @@ var out_dir := "res://video/frames"
 
 var tree: AirwayTree
 var scope: Endoscope
-var log: ProcedureLog
 
 var sub: SubViewport
 var world: Node3D
@@ -37,14 +35,10 @@ var _centre := Vector3.ZERO
 var _extent := 0.3
 var hud_title: Label
 var hud_segment: Label
-var hud_stats: Label
 var hud_caption: Label
 
 var _caption := ""
 var _caption_since := 0.0
-var _reached := false
-var _reach_time := -1.0
-var _stuck := 0
 var _fly_route := PackedVector3Array()
 var _fly_path := PackedVector3Array()
 
@@ -67,9 +61,6 @@ func _ready() -> void:
 	scope.scope_radius_mm = 2.45
 	scope.reset()
 
-	log = ProcedureLogScript.new()
-	log.start("demo", tree.name, "", tree.bronchopulmonary_segments())
-
 	_build_stage()
 	_fly_route = _route_polyline("RB6")
 	_run()
@@ -86,7 +77,10 @@ func _build_stage() -> void:
 	sub.add_child(world)
 
 	var tissue := ShaderMaterial.new()
-	tissue.shader = load("res://src/demo/airway_tissue.gdshader")
+	tissue.shader = load("res://src/anatomy/airway_tissue.gdshader")
+	var union_params := AirwayMeshBuilder.lumen_union_params(tree, Vector3.ZERO)
+	for key in union_params:
+		tissue.set_shader_parameter(key, union_params[key])
 	airway = MeshInstance3D.new()
 	airway.mesh = AirwayMeshBuilder.build(tree, AirwayMeshBuilder.default_material())
 	airway.material_override = tissue
@@ -181,8 +175,6 @@ func _build_stage() -> void:
 	hud_caption = _label(layer, 26, Color(0.85, 0.93, 0.95), Vector2(120, height - 64), width - 240)
 	hud_caption.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hud_segment = _label(layer, 26, Color(0.62, 0.92, 0.86), Vector2(48, height - 132), 760)
-	hud_stats = _label(layer, 22, Color(0.78, 0.84, 0.9), Vector2(width - 460, height - 126), 412)
-	hud_stats.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 
 
 func _label(parent: Node, size: int, colour: Color, pos: Vector2, wide: int) -> Label:
@@ -284,9 +276,6 @@ func _direct(t: float, dt: float) -> void:
 	if t < closing_from:
 		_set_caption(caption, t)
 
-	hud_stats.text = "DC  %2d / 18\nSP  %2d\nPT  %5.1f s" % [
-		log.diagnostic_completeness(), log.structured_progress(), log.elapsed_s()]
-
 
 func _shot_title(t: float) -> void:
 	if tip_marker != null:
@@ -330,7 +319,6 @@ func _shot_scope(t: float, _dt: float) -> void:
 	scope_cam.look_at(point + dir * 0.05, up)
 
 	hud_segment.visible = true
-	hud_stats.visible = false
 	var label := tree.label_for_point(point_mm)
 	hud_segment.text = "%s   %s\n%.0f mm from incisors" % [
 		label, _tree_name(label), depth]
@@ -377,21 +365,23 @@ func _at_depth(poly: PackedVector3Array, depth_mm: float) -> Dictionary:
 
 
 func _update_fly_lines() -> void:
-	var im := ImmediateMesh.new()
-	im.surface_begin(Mesh.PRIMITIVE_LINE_STRIP)
-	for point in _fly_path:
-		im.surface_add_vertex(point * MM)
-	im.surface_end()
-	path_lines.mesh = im
-	path_lines.visible = true
+	# A line strip needs at least two vertices; on the first frame of the
+	# fly-through only one point exists, and Godot rightly complains if that is
+	# submitted for drawing.
+	if _fly_path.size() >= 2:
+		var im := ImmediateMesh.new()
+		im.surface_begin(Mesh.PRIMITIVE_LINE_STRIP)
+		for point in _fly_path:
+			im.surface_add_vertex(point * MM)
+		im.surface_end()
+		path_lines.mesh = im
+		path_lines.visible = true
 	tip_marker.visible = true
 	if not _fly_path.is_empty():
 		tip_marker.global_position = _fly_path[_fly_path.size() - 1] * MM
 
 
 func _shot_closing(t: float) -> void:
-	airway.visible = false
-	skeleton.visible = true
 	external_cam.current = true
 	var angle := 1.4 + t * 0.22
 	var radius := _extent * 1.5 + 0.06
@@ -401,35 +391,12 @@ func _shot_closing(t: float) -> void:
 	hud_title.text = "github.com/tareko/bronchoscopy-simulator"
 	hud_title.visible = true
 	hud_segment.visible = false
-	hud_stats.visible = false
 	hud_caption.text = "MIT licensed  ·  runs offline on Linux  ·  wands or printed prop"
 	hud_caption.modulate.a = 1.0
 	hud_caption.visible = true
 	_update_fly_lines()
 	tip_marker.visible = true
 	tip_marker.global_position = scope.get_tip() * MM
-
-
-func _update_scope_camera() -> void:
-	# Exactly what the instrument sees: optics at the tip, looking along the
-	# scope's own heading. No centreline substitution, no retreat - if a wall
-	# fills the frame here, the wall is really there.
-	var tip := scope.get_tip()
-	var dir := scope.get_tip_direction().normalized()
-	scope_cam.global_position = tip - dir * 0.0005
-	var cam_up := Vector3.UP
-	if absf(dir.dot(Vector3.UP)) > 0.98:
-		cam_up = Vector3.FORWARD
-	scope_cam.look_at(tip + dir * 0.05, cam_up)
-
-
-func _update_path_lines() -> void:
-	var im := ImmediateMesh.new()
-	im.surface_begin(Mesh.PRIMITIVE_LINE_STRIP)
-	for point in scope.get_path():
-		im.surface_add_vertex(point * MM)
-	im.surface_end()
-	path_lines.mesh = im
 
 
 func _set_caption(text: String, t: float) -> void:
@@ -446,58 +413,3 @@ func _set_caption(text: String, t: float) -> void:
 func _tree_name(label: String) -> String:
 	var node := tree.get_node_for(label)
 	return str(node.get("name", "")) if not node.is_empty() else ""
-
-
-# ---- pure-pursuit autopilot (same controller as the test suite) ----------
-func _autopilot(target: String) -> Dictionary:
-	var poly := PackedVector3Array()
-	for label in tree.route_to(target):
-		poly.append(tree.start_of(label))
-	poly.append(tree.end_of(target))
-	var look := _lookahead(poly, scope.get_tip(), 45.0)
-	var forward := scope.get_tip_direction()
-	var to_look := (look - scope.get_tip()).normalized()
-	if to_look.dot(forward) > 0.9995:
-		return {"lever": 0.0, "roll": 0.0}
-	var axis := forward.cross(to_look).normalized()
-	var sign := 1.0
-	if axis.dot(scope.bend_axis) < 0.0:
-		sign = -1.0
-	var target_axis := axis * sign
-	var roll_err := rad_to_deg(scope.bend_axis.signed_angle_to(target_axis, forward))
-	var lever := sign * clampf(forward.angle_to(to_look) / deg_to_rad(scope.max_deflection_deg), -1.0, 1.0)
-	return {"lever": lever, "roll": clampf(roll_err, -25.0, 25.0)}
-
-
-func _lookahead(poly: PackedVector3Array, tip: Vector3, lookahead_mm: float) -> Vector3:
-	if poly.size() < 2:
-		return tip
-	var best := 0.0
-	var best_dist := INF
-	var arc := 0.0
-	var total := 0.0
-	for i in range(1, poly.size()):
-		var a := poly[i - 1]
-		var b := poly[i]
-		var seg := a.distance_to(b)
-		if seg < 0.0001:
-			continue
-		var t := clampf((tip - a).dot(b - a) / (seg * seg), 0.0, 1.0)
-		var dist := tip.distance_to(a.lerp(b, t))
-		if dist < best_dist:
-			best_dist = dist
-			best = arc + seg * t
-		arc += seg
-		total = arc
-	var want := minf(best + lookahead_mm, total)
-	arc = 0.0
-	for i in range(1, poly.size()):
-		var a := poly[i - 1]
-		var b := poly[i]
-		var seg := a.distance_to(b)
-		if seg < 0.0001:
-			continue
-		if arc + seg >= want:
-			return a.lerp(b, (want - arc) / seg)
-		arc += seg
-	return poly[poly.size() - 1]

@@ -27,8 +27,11 @@ func reset(hand_position := Vector3.ZERO) -> void:
 ## Advance one frame. Returns the insertion delta in millimetres.
 ##
 ## `hand_position` is the controller position in metres, `axis` the insertion
-## direction (unit), `clutch` whether the grip is held.
-func step(hand_position: Vector3, axis: Vector3, clutch: bool) -> float:
+## direction (unit), `clutch` whether the grip is held, `dt` the frame time in
+## seconds. `max_step_mm` is expressed per 90 Hz tick and scaled by `dt` so a
+## fast flick is limited to the same physical speed at any frame rate.
+func step(hand_position: Vector3, axis: Vector3, clutch: bool,
+		dt := 1.0 / 90.0) -> float:
 	if not _has_anchor:
 		reset(hand_position)
 		return 0.0
@@ -46,4 +49,7 @@ func step(hand_position: Vector3, axis: Vector3, clutch: bool) -> float:
 
 	var delta_m: float = (hand_position - _anchor).dot(direction)
 	_anchor = hand_position
-	return clampf(delta_m * 1000.0 * scale, -max_step_mm, max_step_mm)
+	# Clamp both sudden tracking jumps and very slow frames.
+	var frame_scale := clampf(dt * 90.0, 0.1, 3.0)
+	var limit := max_step_mm * frame_scale
+	return clampf(delta_m * 1000.0 * scale, -limit, limit)

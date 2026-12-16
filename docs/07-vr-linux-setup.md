@@ -31,7 +31,7 @@ Other Linux runtime facts worth knowing:
 - **Unity is excluded categorically**, not by taste: Unity's own OpenXR plugin
   lists Win64 / Android / UWP build targets and no Linux target.
 
-### Checklist### Checklist
+### Checklist
 
 1. Install Steam and SteamVR; run SteamVR once on the desktop to confirm tracking.
 2. Verify the headset is on a USB 3 port; base stations on USB power, channels A/b.
@@ -49,11 +49,13 @@ Other Linux runtime facts worth knowing:
 ## Why OpenXR is off by default
 
 Godot initialises OpenXR at startup when the project setting is enabled and
-shows a modal alert — *"OpenXR was requested but failed to start"* — whenever no
-runtime answers. That happens on every launch without a headset, and always in
+would normally show a modal alert — *"OpenXR was requested but failed to start"*
+— whenever no runtime answers. That would block a launch without a headset, and
 CI. So:
 
 - `xr/openxr/enabled=false` in `project.godot`;
+- `xr/openxr/startup_alert=false` prevents a blocking modal if `--vr` is used
+  without a runtime;
 - `scripts/run.sh --vr` passes `--xr-mode on` for hardware sessions;
 - `main.gd` logs `XR: no OpenXR interface (desktop mode)` and continues with the
   keyboard.
@@ -63,30 +65,34 @@ OpenXR → Enabled*, and untick it before committing.
 
 ## Action map: Vive controllers need an explicit binding
 
-Godot's default OpenXR action map has two gaps:
+Godot's default OpenXR action map does **not** bind
+`/interaction_profiles/htc/vive_controller`, and its failure mode is
+"VR works but nothing responds". The repository now ships
+`res://openxr_action_map.tres`, declared by
+`xr/openxr/default_action_map` in `project.godot`. It extends the default Godot
+action set with the HTC Vive wand profile.
 
-1. it does **not** bind `/interaction_profiles/htc/vive_controller`;
-2. it deliberately omits the `/user/vive_tracker_htcx/role/handheld_object` path
-   (the engine source carries a "getting errors on this one" note), which is
-   exactly the role a Vive-Tracker scope prop wants.
+`src/xr/vr_scope_input.gd` reads these actions:
 
-So a props-based build needs a custom action map (or the `chest` role as a
-workaround) **and a pinned Godot version**, because the default map can change
-between releases. Before hardware testing, open
-`src/xr/openxr_action_map.tres` (create it once from the editor's OpenXR panel)
-and add, for each action:
+| Action | Vive binding | Use |
+| --- | --- | --- |
+| `primary` | trackpad (left/right) | deflection lever (Y) |
+| `grip_click` | squeeze/click | insertion clutch |
+| `trigger` | trigger/value | reserved for suction/tools |
+| `default_pose`, `aim_pose` | aim/pose | controller pose |
+| `haptic` | output/haptic | reserved for contact rumble |
 
-| Action | Vive binding |
-| --- | --- |
-| `scope_insert` | grip (bool) + pose |
-| `scope_deflect` | trackpad y |
-| `scope_roll` | trackpad x |
-| `scope_suction` | trigger (float) |
-| `tool_deploy` | trigger click |
-| `tool_switch` | menu button |
+The Vive exposes squeeze as a Boolean click, not a float value, so the clutch
+uses the `grip_click` action; controllers that do expose `squeeze/value` also
+work through the `grip` float action.
 
-Do not assume the generic controller profile maps the Vive trackpad — it does
-not, and the failure mode is "VR works but nothing responds".
+Still missing: `/user/vive_tracker_htcx/role/handheld_object` for the printed
+prop's Tracker. Godot's default map omits that path (the engine source carries
+a "getting errors on this one" note), and the current input adapter does not yet
+read the Tracker pose — wand-only control is the tested path. Keep the Godot
+version pinned when editing the action map, because the default action set can
+change between releases; regenerate `openxr_action_map.tres` from the editor's
+OpenXR panel if you upgrade.
 
 ## Rendering configuration
 
@@ -102,7 +108,11 @@ not, and the failure mode is "VR works but nothing responds".
   unified): texture *memory* is nearly free, fill rate is not. Reducing overdraw
   and render scale buys more than compressing textures.
 - **No shadows, no post-processing** in the airway scene; lighting is a single
-  directional light plus ambient.
+  directional light plus ambient and a dim, short-range warm spot light at the
+  lens. The tip light (at the camera, not ahead of it) is what makes the
+  endoscopic lumen read as a tube; tube triangles are wound so the interior
+  camera sees front faces, otherwise Godot flips the inward normals and the tip
+  light has no effect.
 
 ## Performance budget (AMD Radeon 890M, 90 Hz)
 
@@ -117,8 +127,8 @@ not, and the failure mode is "VR works but nothing responds".
 | Materials | 1–3 per scene |
 | Textures | one atlas, ≤ 2k², no dynamic lights per lesion |
 
-The airway mesh is a single `ArrayMesh` (85 segments × 14 radial × 3 slices ≈
-8k triangles) so draw calls stay near one. Everything expensive (fluid, blood,
+The airway mesh is a single `ArrayMesh` (85 segments × 24 radial × 4 slices ≈
+16k triangles) so draw calls stay near one. Everything expensive (fluid, blood,
 mucus) must be a shader or a small fixed pool of particles.
 
 Measure with Godot's profiler (`debug → visible shader time`), and verify with

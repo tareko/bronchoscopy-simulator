@@ -25,57 +25,6 @@ window/size/viewport_height=900
 window/vsync/vsync_mode=0
 window/stretch/mode="canvas_items"
 
-[input]
-
-scope_insert={
-"deadzone": 0.15,
-"events": []
-}
-scope_withdraw={
-"deadzone": 0.15,
-"events": []
-}
-scope_deflect={
-"deadzone": 0.15,
-"events": []
-}
-scope_roll={
-"deadzone": 0.15,
-"events": []
-}
-scope_suction={
-"deadzone": 0.5,
-"events": []
-}
-tool_deploy={
-"deadzone": 0.5,
-"events": []
-}
-tool_switch={
-"deadzone": 0.5,
-"events": []
-}
-menu_toggle={
-"deadzone": 0.5,
-"events": []
-}
-sim_preview_up={
-"deadzone": 0.5,
-"events": []
-}
-sim_preview_down={
-"deadzone": 0.5,
-"events": []
-}
-sim_preview_left={
-"deadzone": 0.5,
-"events": []
-}
-sim_preview_right={
-"deadzone": 0.5,
-"events": []
-}
-
 [layer_names]
 
 3d_physics/layer_1="airway_wall"
@@ -106,6 +55,8 @@ lights_and_shadows/directional_shadow/soft_shadow_filter_quality=0
 ; headset attached. Enable it per run with scripts/run.sh --vr (which passes
 ; --xr-mode on), or flip this setting in the editor while the Vive is connected.
 openxr/enabled=false
+openxr/default_action_map="res://openxr_action_map.tres"
+openxr/startup_alert=false
 openxr/reference_space=1
 openxr/environment_blend_mode=0
 openxr/foveation_level=2

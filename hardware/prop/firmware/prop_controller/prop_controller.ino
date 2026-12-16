@@ -14,6 +14,7 @@
 //  Behaviour:
 //    * first boot (or holding the lever forward at boot) enters calibration:
 //      sweep the lever to both stops within 8 seconds
+//    * send '#' over serial (115200 baud) to enter calibration at any time
 //    * calibration is stored in flash; subsequent boots are silent
 //    * the axis is centred, deadzoned and clamped; raw angle is printed at
 //      115200 baud for diagnostics
@@ -43,7 +44,10 @@ struct Calibration {
 Calibration cal;
 bool calibrating = false;
 uint32_t cal_start = 0;
-uint16_t raw_min = 4095, raw_max = 0;
+// Calibration is tracked as signed deltas from the angle seen when calibration
+// started, so the 12-bit sensor wrap (4095 -> 0) does not corrupt the span.
+uint16_t cal_ref = 0;
+int cal_dmin = 0, cal_dmax = 0;
 
 uint16_t read_raw_angle() {
   Wire.beginTransmission(AS5600_ADDR);
@@ -72,20 +76,25 @@ void save_calibration() {
 void start_calibration() {
   calibrating = true;
   cal_start = millis();
-  raw_min = 4095;
-  raw_max = 0;
+  cal_ref = read_raw_angle();
+  cal_dmin = 0;
+  cal_dmax = 0;
   Serial.println(F("CALIBRATION: sweep the lever to both stops (8 s)"));
 }
 
 void finish_calibration() {
-  if (raw_max - raw_min < 200) {
+  int span = cal_dmax - cal_dmin;
+  if (span < 200) {
     Serial.println(F("calibration failed: not enough travel, retrying"));
     start_calibration();
     return;
   }
   cal.magic = MAGIC;
-  cal.centre = (raw_min + raw_max) / 2;
-  cal.half_span = (raw_max - raw_min) / 2;
+  int centre_delta = (cal_dmin + cal_dmax) / 2;
+  int centre = ((int)cal_ref + centre_delta) % 4096;
+  if (centre < 0) centre += 4096;
+  cal.centre = (uint16_t)centre;
+  cal.half_span = (uint16_t)(span / 2);
   calibrating = false;
   save_calibration();
   Serial.print(F("centre="));
@@ -96,10 +105,17 @@ void finish_calibration() {
 
 float lever_normalised(uint16_t raw) {
   if (cal.half_span == 0) return 0.0f;
-  float v = ((float)raw - (float)cal.centre) / (float)cal.half_span;
+  // Signed modular difference keeps working across the 0/4095 wrap.
+  int16_t delta = (int16_t)(raw - cal.centre);
+  float v = (float)delta / (float)cal.half_span;
   v = constrain(v, -1.0f, 1.0f);
-  if (fabsf(v) < DEADZONE) v = 0.0f;
-  return v;
+  float magnitude = fabsf(v);
+  if (magnitude <= DEADZONE) return 0.0f;
+  // Rescale so the deadzone edge maps to 0 and full travel stays 1, matching
+  // LeverMapper.map_axis() on the Godot side.
+  magnitude = (magnitude - DEADZONE) / (1.0f - DEADZONE);
+  magnitude = constrain(magnitude, 0.0f, 1.0f);
+  return (v >= 0.0f) ? magnitude : -magnitude;
 }
 
 void setup() {
@@ -114,20 +130,36 @@ void setup() {
   Joystick.begin();
   Joystick.useManualSend(true);
   Serial.print(F("prop controller up; "));
-  if (calibrating) start_calibration();
-  else { Serial.print(F("centre=")); Serial.println(cal.centre); }
+  if (calibrating) {
+    start_calibration();
+  } else {
+    // Holding the lever forward while resetting enters calibration; useful
+    // when the magnet/lever has been re-seated and the stored calibration is stale.
+    uint16_t boot_raw = read_raw_angle();
+    if (lever_normalised(boot_raw) > 0.8f) {
+      Serial.println(F("lever held forward at boot: entering calibration"));
+      start_calibration();
+    } else {
+      Serial.print(F("centre="));
+      Serial.println(cal.centre);
+    }
+  }
 }
 
 void loop() {
-  uint16_t raw = read_raw_angle();
-  float lever = lever_normalised(raw);
-
-  if (calibrating) {
-    raw_min = min(raw_min, raw);
-    raw_max = max(raw_max, raw);
-    if (millis() - cal_start > CALIBRATION_MS) finish_calibration();
-    lever = 0.0f;
+  // '#' over serial re-enters calibration without erasing flash.
+  if (Serial.available() > 0) {
+    if (Serial.read() == '#') start_calibration();
   }
+
+  uint16_t raw = read_raw_angle();
+  if (calibrating) {
+    int16_t delta = (int16_t)(raw - cal_ref);
+    cal_dmin = min(cal_dmin, (int)delta);
+    cal_dmax = max(cal_dmax, (int)delta);
+    if (millis() - cal_start > CALIBRATION_MS) finish_calibration();
+  }
+  float lever = calibrating ? 0.0f : lever_normalised(raw);
 
   Joystick.x((int)(lever * AXIS_RANGE));
   Joystick.send_now();
@@ -140,10 +172,10 @@ void loop() {
     Serial.print(F(" lever="));
     Serial.print(lever, 3);
     if (calibrating) {
-      Serial.print(F(" calibrating min="));
-      Serial.print(raw_min);
-      Serial.print(F(" max="));
-      Serial.print(raw_max);
+      Serial.print(F(" calibrating dmin="));
+      Serial.print(cal_dmin);
+      Serial.print(F(" dmax="));
+      Serial.print(cal_dmax);
     }
     Serial.println();
   }

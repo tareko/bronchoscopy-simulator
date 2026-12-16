@@ -4,8 +4,9 @@
 //  quick-release Vive Tracker shoe.
 //
 //  Design intent (see README.md):
-//    * the lever is the only instrument axis: up/down deflection, ±32°
-//    * torque comes from the wrist, measured by the Tracker's 6-DoF pose
+//    * the lever is the only instrument axis: up/down deflection, ±22°
+//    * torque comes from the wrist: planned to use the Tracker's 6-DoF pose,
+//      currently read from the scope-hand wand controller's rotation
 //    * insertion is clutch + scaled hand motion, driven from the other hand's
 //      wand in Mk1 (no buttons on the prop yet)
 //    * clamshell body: no supports needed, internals accessible
