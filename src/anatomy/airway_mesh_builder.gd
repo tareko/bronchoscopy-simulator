@@ -149,6 +149,11 @@ static func _interior_facing_mesh(tree: AirwayTree, baked: ArrayMesh,
 	var seg_r1 := PackedFloat32Array()
 	var seg_mid := PackedVector3Array()
 	var seg_bound2 := PackedFloat32Array()
+	var seg_axis := PackedVector3Array()
+	var seg_length := PackedFloat32Array()
+	var seg_ant := PackedVector3Array()
+	var seg_ring_w := PackedFloat32Array()
+	var seg_ring_s := PackedFloat32Array()
 	for node in tree.nodes:
 		var label := str(node.get("label", ""))
 		if not tree.has_label(label):
@@ -157,14 +162,33 @@ static func _interior_facing_mesh(tree: AirwayTree, baked: ArrayMesh,
 		var b: Vector3 = tree.end_of(label)
 		var r0: float = tree.radius_of(label)
 		var r1: float = tree.radius_end_of(label)
+		var length := a.distance_to(b)
+		var axis := Vector3.UP
+		if length > 0.001:
+			axis = (b - a) / length
+		# Anatomical anterior is +Z; project it onto the plane across the axis so
+		# the shader can tell the cartilaginous anterior/lateral wall from the
+		# smooth posterior membranous wall.
+		var anterior := Vector3(0.0, 0.0, 1.0)
+		var ant := anterior - axis * anterior.dot(axis)
+		if ant.length_squared() < 0.01:
+			ant = Vector3(0.0, 1.0, 0.0) - axis * axis.y
+		if ant.length_squared() > 0.0001:
+			ant = ant.normalized()
+		var ring_params := _ring_params(label, str(node.get("level", "")))
 		seg_a.append(a)
 		seg_ab.append(b - a)
 		seg_len2.append((b - a).length_squared())
 		seg_r0.append(r0)
 		seg_r1.append(r1)
 		seg_mid.append((a + b) * 0.5)
-		var bound := a.distance_to(b) * 0.5 + maxf(r0, r1) + 1.0
+		var bound := length * 0.5 + maxf(r0, r1) + 1.0
 		seg_bound2.append(bound * bound)
+		seg_axis.append(axis)
+		seg_length.append(length)
+		seg_ant.append(ant)
+		seg_ring_w.append(ring_params.x)
+		seg_ring_s.append(ring_params.y)
 
 	# Spatial grid of segment indices; a triangle centroid only has to test the
 	# few capsules whose bounding boxes overlap its cell.
@@ -206,6 +230,12 @@ static func _interior_facing_mesh(tree: AirwayTree, baked: ArrayMesh,
 		out_verts.resize(src_indices.size())
 		var out_normals := PackedVector3Array()
 		out_normals.resize(src_indices.size())
+		var out_uv := PackedVector2Array()
+		out_uv.resize(src_indices.size())
+		var out_uv2 := PackedVector2Array()
+		out_uv2.resize(src_indices.size())
+		var out_tangents := PackedFloat32Array()
+		out_tangents.resize(src_indices.size() * 4)
 		for t in src_indices.size() / 3:
 			var i0 := src_indices[t * 3]
 			var i1 := src_indices[t * 3 + 1]
@@ -248,19 +278,43 @@ static func _interior_facing_mesh(tree: AirwayTree, baked: ArrayMesh,
 			var n2 := _capsule_inward_normal(seg_a[owner], seg_ab[owner],
 				seg_len2[owner], seg_r0[owner], seg_r1[owner], v2)
 
+			var axis: Vector3 = seg_axis[owner]
+			var length: float = seg_length[owner]
+			var ant: Vector3 = seg_ant[owner]
+			var ring_w: float = seg_ring_w[owner]
+			var ring_s: float = seg_ring_s[owner]
+			var c0 := _ring_coords(seg_a[owner], axis, length, ant, v0)
+			var c1 := _ring_coords(seg_a[owner], axis, length, ant, v1)
+			var c2 := _ring_coords(seg_a[owner], axis, length, ant, v2)
+
 			# Reverse winding for the interior camera: v0, v2, v1.
 			var base := t * 3
 			out_verts[base] = v0
 			out_normals[base] = n0
+			out_uv[base] = Vector2(c0.x, ring_w)
+			out_uv2[base] = Vector2(c0.y, ring_s)
 			out_verts[base + 1] = v2
 			out_normals[base + 1] = n2
+			out_uv[base + 1] = Vector2(c2.x, ring_w)
+			out_uv2[base + 1] = Vector2(c2.y, ring_s)
 			out_verts[base + 2] = v1
 			out_normals[base + 2] = n1
+			out_uv[base + 2] = Vector2(c1.x, ring_w)
+			out_uv2[base + 2] = Vector2(c1.y, ring_s)
+			for corner in 3:
+				var tb := (base + corner) * 4
+				out_tangents[tb] = axis.x
+				out_tangents[tb + 1] = axis.y
+				out_tangents[tb + 2] = axis.z
+				out_tangents[tb + 3] = 1.0
 
 		var out_arrays := []
 		out_arrays.resize(Mesh.ARRAY_MAX)
 		out_arrays[Mesh.ARRAY_VERTEX] = out_verts
 		out_arrays[Mesh.ARRAY_NORMAL] = out_normals
+		out_arrays[Mesh.ARRAY_TANGENT] = out_tangents
+		out_arrays[Mesh.ARRAY_TEX_UV] = out_uv
+		out_arrays[Mesh.ARRAY_TEX_UV2] = out_uv2
 		out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, out_arrays)
 		if material != null:
 			out.surface_set_material(out.get_surface_count() - 1, material)
@@ -278,6 +332,33 @@ static func _capsule_inward_normal(a: Vector3, ab: Vector3, len2: float,
 	if dist > 0.0001:
 		return -off / dist
 	return -Vector3.UP
+
+
+## Ring strength and spacing by airway level. The trachea has full C-shaped
+## cartilage rings; main bronchi are weaker, lobar/trunk segments subtler, and
+## distal bronchi have none. `Vector2(weight, spacing_mm)`.
+static func _ring_params(label: String, level: String) -> Vector2:
+	if label == "TRACH":
+		return Vector2(1.0, 5.5)
+	if label == "RMB" or label == "LMB":
+		return Vector2(0.75, 4.5)
+	if level == "lobar" or label == "BI" or label.ends_with("_TRUNK"):
+		return Vector2(0.35, 4.0)
+	if level == "segmental":
+		return Vector2(0.12, 3.2)
+	return Vector2(0.0, 4.0)
+
+
+## Axial position (mm) and anterior-facing cosine for one vertex on a segment.
+static func _ring_coords(a: Vector3, axis: Vector3, length: float,
+		ant: Vector3, p: Vector3) -> Vector2:
+	var off := p - a
+	var axial := clampf(off.dot(axis), 0.0, length)
+	var radial := off - axis * axial
+	var cos_ant := 1.0
+	if radial.length_squared() > 0.0001:
+		cos_ant = clampf(radial.normalized().dot(ant), -1.0, 1.0)
+	return Vector2(axial, cos_ant)
 
 
 static func default_material() -> StandardMaterial3D:

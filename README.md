@@ -9,7 +9,7 @@ kinematics, metrics log, procedural airway renderer, headless test suite and VR
 input adapter work today. The cases and debrief UI are the current build target
 (see [docs/09-roadmap.md](docs/09-roadmap.md)).
 
-[![tests](https://img.shields.io/badge/tests-243%20passing-brightgreen)](tests/run_tests.gd)
+[![tests](https://img.shields.io/badge/tests-248%20passing-brightgreen)](tests/run_tests.gd)
 [![licence](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
 
 ---
@@ -81,9 +81,10 @@ app logs a warning and falls back to desktop mode instead of blocking on a modal
 godot --headless --path . --script tests/run_tests.gd
 ```
 
-243 checks covering anatomy loading and validation, laterality, lumen clamping,
+248 checks covering anatomy loading and validation, laterality, lumen clamping,
 passability and reachability of every scored segment, CSG union wall mesh with
-analytic normals (no internal junction walls or holes), mesh/collision agreement,
+analytic normals (no internal junction walls or holes), tracheal ring metadata and
+ring-strength gradient, mesh/collision agreement,
 insertion/withdrawal, blocking, DC/SP metrics and rubric scoring, session
 round-trip export, VR input defaults, the committed OpenXR action map, and a
 scripted autopilot that navigates to the right lower lobe's superior segment
@@ -95,7 +96,7 @@ scripted autopilot that navigates to the right lower lobe's superior segment
 | --- | --- |
 | Bronchial tree model (85 segments, Boyden nomenclature, depths from incisors) | working |
 | Lumen-aware scope kinematics (lever + torque + insertion, wall contact) | working |
-| Runtime CSG-union airway wall matching the capsule collision model, mucosa shading, scope-tip headlight (no binary assets) | working |
+| Runtime CSG-union airway wall matching the capsule collision model, tracheal cartilage rings, vascular/wet mucosa shading, scope-tip headlight (no binary assets) | working |
 | Session event log, metrics, rubric scoring, JSON/CSV export, autosave on quit/reset, re-loadable session | working |
 | Desktop preview mode + keyboard control (with visible scope path/tip) | working |
 | 3D-printable scope prop: spring lever, AS5600, Tracker shoe | designed (STLs committed) |

@@ -574,6 +574,19 @@ func _test_endoscopic_visual_setup() -> void:
 	var triangle_count := index_data.size() / 3
 	_check(verts.size() > 0 and verts.size() % 3 == 0,
 		"the union mesh should have triangle-aligned vertices")
+	var uvs: PackedVector2Array = arrays[Mesh.ARRAY_TEX_UV]
+	var uv2s: PackedVector2Array = arrays[Mesh.ARRAY_TEX_UV2]
+	var tangents: PackedFloat32Array = arrays[Mesh.ARRAY_TANGENT]
+	_check(uvs.size() == verts.size() and uv2s.size() == verts.size()
+			and tangents.size() == verts.size() * 4,
+		"ring/vessel metadata arrays should match the vertex count")
+	var trachea_ring_found := false
+	for i in uvs.size():
+		if uvs[i].y > 0.99:
+			trachea_ring_found = true
+			break
+	_check(trachea_ring_found,
+		"trachea vertices should carry full cartilage-ring weight (UV.y = 1)")
 	var winding_checked := false
 	for t in triangle_count:
 		var i0 := index_data[t * 3]
@@ -623,6 +636,15 @@ func _test_endoscopic_visual_setup() -> void:
 		_check(internal_triangles == 0,
 			"%s junction should have no wall triangle wholly inside another lumen, got %d" % [
 				junction_parent, internal_triangles])
+
+	# Rings should be strongest in the trachea, weaker in main bronchi and absent
+	# from distal airways; that gradient is what makes the trachea identifiable.
+	_check(AirwayMeshBuilderScript._ring_params("TRACH", "conducting") == Vector2(1.0, 5.5),
+		"the trachea should carry full-strength cartilage rings every 5.5 mm")
+	_check(AirwayMeshBuilderScript._ring_params("RMB", "lobar").x > 0.5,
+		"main bronchi should carry visible but weaker cartilage rings")
+	_check(AirwayMeshBuilderScript._ring_params("RB6", "segmental").x < 0.2,
+		"segmental bronchi should have only faint ring relief")
 
 	var main_node = MainScript.new()
 	main_node.tree = tree

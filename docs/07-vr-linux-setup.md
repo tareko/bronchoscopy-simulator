@@ -113,7 +113,13 @@ OpenXR panel if you upgrade.
   endoscopic lumen read as a tube. The wall is the CSG union of the capsule
   solids, flipped so the interior camera sees front faces; its analytic inward
   normals come from the same capsules, keeping tubes and spheres smooth while
-  carinal creases stay sharp.
+  carinal creases stay sharp. The mucosa shader uses per-vertex axial/anterior
+  angle/axis-tangent metadata from `AirwayMeshBuilder` to lay C-shaped cartilage
+  rings every ~5.5 mm in the trachea (weaker in main bronchi, absent distally),
+  fading them over the posterior membranous wall; it layers smooth organic
+  mottling, fine branching-vessel colour and sparse wet glints on top. Specular
+  glare and large flecks are suppressed when a wall is within ~10 mm of the lens
+  (the real close-up mode still keeps fine glints), avoiding blown-out ovals.
 
 ## Performance budget (AMD Radeon 890M, 90 Hz)
 
@@ -130,9 +136,11 @@ OpenXR panel if you upgrade.
 
 The airway wall is a single `ArrayMesh`: a CSG union of the capsule solids
 (≈35k triangles, ≈105k unindexed vertices on the generic tree), baked once at
-load in ~3.4 s on the 890M with analytic normals. Draw calls stay near one;
-everything expensive (fluid, blood, mucus) must be a shader or a small fixed
-pool of particles.
+load in ~3.4 s on the 890M with analytic normals. Draw calls stay near one.
+The 3-octave mucosa noise/vessel/ring shader measured ~267 fps at 1080p on the
+890M in the desktop scene, still well above 90 Hz; stereo VR doubles pixels, so
+profile before adding more layers. Everything expensive (fluid, blood, mucus)
+must be a shader or a small fixed pool of particles.
 
 Measure with Godot's profiler (`debug → visible shader time`), and verify with
 `vkcube` under SteamVR that the compositor itself is not the bottleneck.
