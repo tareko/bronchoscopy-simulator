@@ -54,7 +54,7 @@ Per frame, given `insert_mm`, `lever` (−1..1) and `roll_deg`:
 | Simplification | Why | Cost |
 | --- | --- | --- |
 | Tip heading is a vector, not a bendable rod | stable, cheap, testable | no true minimum bend radius for the distal 5 cm; a 180° curl-back is impossible |
-| Lumen = capsules around the centreline | analytic queries, branch identity for scoring | no carpal spurs, no wall deformation; the mucosa is procedural shading, not patient texture or vascular detail |
+| Lumen = capsules around the centreline | analytic queries, branch identity for scoring; wall rendered as the CSG union of the same capsules | no carpal spurs, no wall deformation; the mucosa is procedural shading, not patient texture or vascular detail |
 | Wall slide bias | playability at bifurcations | slightly "helpful"; expert mode sets it to ~0.2 |
 | Contact force is a distance proxy | no force sensor | haptics are qualitative |
 | Single scope radius | simpler collision | no tool-dependent stiffness (forceps stiffen the scope in reality) |

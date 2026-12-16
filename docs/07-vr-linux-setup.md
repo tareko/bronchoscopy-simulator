@@ -110,9 +110,10 @@ OpenXR panel if you upgrade.
 - **No shadows, no post-processing** in the airway scene; lighting is a single
   directional light plus ambient and a dim, short-range warm spot light at the
   lens. The tip light (at the camera, not ahead of it) is what makes the
-  endoscopic lumen read as a tube; tube triangles are wound so the interior
-  camera sees front faces, otherwise Godot flips the inward normals and the tip
-  light has no effect.
+  endoscopic lumen read as a tube. The wall is the CSG union of the capsule
+  solids, flipped so the interior camera sees front faces; its analytic inward
+  normals come from the same capsules, keeping tubes and spheres smooth while
+  carinal creases stay sharp.
 
 ## Performance budget (AMD Radeon 890M, 90 Hz)
 
@@ -127,9 +128,11 @@ OpenXR panel if you upgrade.
 | Materials | 1–3 per scene |
 | Textures | one atlas, ≤ 2k², no dynamic lights per lesion |
 
-The airway mesh is a single `ArrayMesh` (85 segments × 24 radial × 4 slices ≈
-16k triangles) so draw calls stay near one. Everything expensive (fluid, blood,
-mucus) must be a shader or a small fixed pool of particles.
+The airway wall is a single `ArrayMesh`: a CSG union of the capsule solids
+(≈35k triangles, ≈105k unindexed vertices on the generic tree), baked once at
+load in ~3.4 s on the 890M with analytic normals. Draw calls stay near one;
+everything expensive (fluid, blood, mucus) must be a shader or a small fixed
+pool of particles.
 
 Measure with Godot's profiler (`debug → visible shader time`), and verify with
 `vkcube` under SteamVR that the compositor itself is not the bottleneck.

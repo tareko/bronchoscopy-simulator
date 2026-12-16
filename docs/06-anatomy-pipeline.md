@@ -64,8 +64,9 @@ start depth from the parent depth when they are absent).
 `radius_mm` is the lumen radius at the segment **mouth** (proximal end). The
 distal radius is derived from the widest child's mouth radius, or by an 8 % taper
 for a terminal branch. The procedural mesh and the collision model both call
-`AirwayTree.radius_at()`, so the visible wall and the collision wall agree along
-each segment. Validation rejects non-mm units, duplicate labels, missing
+`AirwayTree.radius_at()`; the renderer unions the same capsule solids with Godot
+CSG and derives analytic normals from them, so the visible wall and the collision
+wall agree along each segment and at every junction. Validation rejects non-mm units, duplicate labels, missing
 geometry, multiple roots and parent cycles; the generator additionally asserts
 that every scored segment is enterable with the default 4.9 mm scope.
 

@@ -25,8 +25,8 @@ src/anatomy/airway_tree.gd             graph + analytic queries
         ├────────────────────────────┐
         ▼                            ▼
 src/anatomy/airway_mesh_builder.gd   src/scope/endoscope.gd
-(procedural tube mesh, inward       (lever + torque + insertion,
- normals, runtime-built)             path/body, wall contact)
+(CSG union mesh, analytic normals,  (lever + torque + insertion,
+ runtime-built)             path/body, wall contact)
         │                            │
         │                            ▼ per-frame report
         │                    src/metrics/procedure_log.gd
@@ -55,7 +55,10 @@ once instead of rescanning it per sample. A headless benchmark of
 `Endoscope.advance()` at ~32 cm depth measured about 0.46 ms/frame on the target
 Radeon 890M laptop (down from ~4 ms before those changes), which makes headless
 testing trivial and leaves room in the 11.1 ms 90 Hz frame budget. Re-measure
-after adding tools/fluid or pathology. The visual mesh is only ever cosmetic.
+after adding tools/fluid or pathology. The visual wall mesh is the CSG union of
+the same capsule solids (built once at load, ~3.4 s on the 890M), with analytic
+normals from those capsules; collision and visuals therefore agree at every
+junction. It remains cosmetic and can be replaced without touching kinematics.
 
 ### Why the scope keeps `path` and derives `body`
 

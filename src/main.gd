@@ -117,14 +117,11 @@ func _start_log() -> void:
 func _build_scene() -> void:
 	_airway_mesh = MeshInstance3D.new()
 	_airway_mesh.name = "Airway"
-	_airway_mesh.mesh = AirwayMeshBuilder.build(tree, AirwayMeshBuilder.default_material())
+	_airway_mesh.mesh = AirwayMeshBuilder.build(tree, AirwayMeshBuilder.default_material(), self)
 	# Procedural mucosa, shared with the demo renderer: without it the inside of
 	# a wide tube reads as flat lit/unlit planes rather than a lumen.
 	var tissue := ShaderMaterial.new()
 	tissue.shader = load("res://src/anatomy/airway_tissue.gdshader")
-	var union_params := AirwayMeshBuilder.lumen_union_params(tree, scene_offset)
-	for key in union_params:
-		tissue.set_shader_parameter(key, union_params[key])
 	_airway_mesh.material_override = tissue
 	_airway_mesh.scale = Vector3.ONE * MM_TO_M
 	_airway_mesh.position = scene_offset

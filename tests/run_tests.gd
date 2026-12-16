@@ -563,18 +563,31 @@ func _test_endoscopic_visual_setup() -> void:
 	var arrays := mesh.surface_get_arrays(0)
 	var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
 	var normals: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
+	var index_data: PackedInt32Array
+	if arrays[Mesh.ARRAY_INDEX] != null:
+		index_data = arrays[Mesh.ARRAY_INDEX]
+	else:
+		index_data = PackedInt32Array()
+		index_data.resize(verts.size())
+		for i in verts.size():
+			index_data[i] = i
+	var triangle_count := index_data.size() / 3
+	_check(verts.size() > 0 and verts.size() % 3 == 0,
+		"the union mesh should have triangle-aligned vertices")
 	var winding_checked := false
-	for i in range(0, verts.size(), 3):
-		var v0 := verts[i]
-		var v1 := verts[i + 1]
-		var v2 := verts[i + 2]
-		if v0.y < -160.0 and v0.y > -240.0 and v0.z > 0.0 \
-				and absf(v0.x) < 5.0 and absf(v1.x) < 5.0 and absf(v2.x) < 5.0:
+	for t in triangle_count:
+		var i0 := index_data[t * 3]
+		var i1 := index_data[t * 3 + 1]
+		var i2 := index_data[t * 3 + 2]
+		var v0 := verts[i0]
+		var v1 := verts[i1]
+		var v2 := verts[i2]
+		var centroid := (v0 + v1 + v2) / 3.0
+		if centroid.y < -160.0 and centroid.y > -240.0 and centroid.z > 0.0 \
+				and absf(centroid.x) < 5.0:
 			var face_normal := (v1 - v0).cross(v2 - v0).normalized()
-			var supplied := (normals[i] + normals[i + 1] + normals[i + 2]).normalized()
-			var radial := Vector3(
-				(v0.x + v1.x + v2.x) / 3.0, 0.0,
-				(v0.z + v1.z + v2.z) / 3.0).normalized()
+			var supplied := (normals[i0] + normals[i1] + normals[i2]).normalized()
+			var radial := Vector3(centroid.x, 0.0, centroid.z).normalized()
 			_check(supplied.dot(radial) < -0.5,
 				"the wall normal should point into the lumen")
 			_check(face_normal.dot(supplied) < -0.5,
@@ -583,25 +596,33 @@ func _test_endoscopic_visual_setup() -> void:
 			break
 	_check(winding_checked, "a trachea wall triangle should be found for the winding check")
 
-	# The mucosa shader discards wall fragments inside another large capsule so
-	# internal tube-overlap flaps do not render as walls the tip camera can
-	# cross. Check the capsule list covers the carina and carries the mesh origin.
-	var union := AirwayMeshBuilderScript.lumen_union_params(tree, Vector3(2.0, 3.0, 4.0))
-	var union_count := int(union["lumen_count"])
-	var starts: PackedVector4Array = union["lumen_a"]
-	var ends: PackedVector4Array = union["lumen_b"]
-	_check(union_count >= 9, "the union discard should cover the large junctions, got %d" % union_count)
-	_check(starts.size() == union_count and ends.size() == union_count,
-		"union capsule arrays should match lumen_count")
-	var trach_in_list := false
-	for i in starts.size():
-		var start_mm := Vector3(starts[i].x, starts[i].y, starts[i].z)
-		if start_mm.distance_to(tree.start_of("TRACH")) < 0.01 \
-				and absf(starts[i].w - tree.radius_of("TRACH")) < 0.01:
-			trach_in_list = true
-	_check(trach_in_list, "the trachea capsule should be supplied to the union discard")
-	_check((union["mesh_origin"] as Vector3).distance_to(Vector3(2.0, 3.0, 4.0)) < 0.001,
-		"the union discard should receive the mesh origin")
+	# The mesh must be the boundary of the capsule union: no triangle may sit
+	# wholly inside another segment's lumen (which would render as an internal
+	# flap/ring), and each junction must still have a wall around it (no hole).
+	for junction_parent in ["TRACH", "RMB", "RLL", "LB_TRUNK"]:
+		var center: Vector3 = tree.end_of(junction_parent)
+		var near_triangles := 0
+		var internal_triangles := 0
+		for t in triangle_count:
+			var i0 := index_data[t * 3]
+			var i1 := index_data[t * 3 + 1]
+			var i2 := index_data[t * 3 + 2]
+			var v0 := verts[i0]
+			var v1 := verts[i1]
+			var v2 := verts[i2]
+			var centroid := (v0 + v1 + v2) / 3.0
+			if centroid.distance_to(center) > 14.0:
+				continue
+			near_triangles += 1
+			if _inside_any_segment_lumen(tree, v0, 0.5) \
+					and _inside_any_segment_lumen(tree, v1, 0.5) \
+					and _inside_any_segment_lumen(tree, v2, 0.5):
+				internal_triangles += 1
+		_check(near_triangles > 0,
+			"%s junction should have wall triangles to inspect" % junction_parent)
+		_check(internal_triangles == 0,
+			"%s junction should have no wall triangle wholly inside another lumen, got %d" % [
+				junction_parent, internal_triangles])
 
 	var main_node = MainScript.new()
 	main_node.tree = tree
@@ -1091,6 +1112,25 @@ func _test_openxr_action_map() -> void:
 		"aim_pose should bind the Vive aim pose")
 	_check(bound.has("haptic") and str(bound["haptic"]).contains("output/haptic"),
 		"haptic should bind the Vive haptic output")
+
+
+func _inside_any_segment_lumen(tree, point: Vector3, margin: float = 0.1) -> bool:
+	for node in tree.nodes:
+		var label := str(node.get("label", ""))
+		if not tree.has_label(label):
+			continue
+		var a: Vector3 = tree.start_of(label)
+		var b: Vector3 = tree.end_of(label)
+		var ab: Vector3 = b - a
+		var len_sq: float = ab.length_squared()
+		var t: float = 0.0
+		if len_sq > 0.0001:
+			t = clampf((point - a).dot(ab) / len_sq, 0.0, 1.0)
+		var proj: Vector3 = a + ab * t
+		var radius: float = lerpf(tree.radius_of(label), tree.radius_end_of(label), t)
+		if point.distance_to(proj) < radius - margin:
+			return true
+	return false
 
 
 # --------------------------------------------------------------------------

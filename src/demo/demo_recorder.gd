@@ -78,11 +78,8 @@ func _build_stage() -> void:
 
 	var tissue := ShaderMaterial.new()
 	tissue.shader = load("res://src/anatomy/airway_tissue.gdshader")
-	var union_params := AirwayMeshBuilder.lumen_union_params(tree, Vector3.ZERO)
-	for key in union_params:
-		tissue.set_shader_parameter(key, union_params[key])
 	airway = MeshInstance3D.new()
-	airway.mesh = AirwayMeshBuilder.build(tree, AirwayMeshBuilder.default_material())
+	airway.mesh = AirwayMeshBuilder.build(tree, AirwayMeshBuilder.default_material(), world)
 	airway.material_override = tissue
 	airway.scale = Vector3.ONE * MM
 	world.add_child(airway)

@@ -1,135 +1,283 @@
 class_name AirwayMeshBuilder
 extends RefCounted
 
-## Builds the visible airway wall from the tree's centreline graph.
+## Builds the visible airway wall as a true union of the collision capsules.
 ##
-## Each centreline segment becomes a tapered tube whose radius profile comes
-## from AirwayTree.radius_of() / radius_end_of(), the same function the
-## collision model uses. That guarantees the rendered wall and the collision
-## wall agree along the segment.
+## Each segment's solid is a tapered frustum plus hemispherical end caps, which
+## is exactly the solid implied by AirwayTree.radius_of()/radius_end_of() and
+## the clamped centreline distance the collision model uses. The segment solids
+## are unioned with Godot CSG, so at every bifurcation the wall is the boundary
+## of the union: there are no internal tube walls, no discard seams and no
+## holes. The resulting mesh is flipped to be inward-facing (normals into the
+## lumen, front faces toward the operator), matching the mucosa shader and the
+## old mesh convention.
 ##
-## At a bifurcation the child's proximal end is briefly as wide as the parent's
-## distal bore (a carinal flare) so the parent opening is never left as a black
-## hole. The flare is limited to a few millimetres; beyond it the lumen is the
-## true segment mouth radius. Normals point inward because the operator's camera
-## is inside the airway. Building this at runtime keeps the repository free of
-## large binary meshes and lets CT-derived trees use exactly the same renderer.
-##
-## Overlapping tubes would leave internal wall patches at junctions, which the
-## capsule-union collision model does not block. `lumen_union_params()` supplies
-## the larger segments to the mucosa shader, which discards fragments inside
-## another segment's capsule; the visible surface then matches the union volume
-## without removing geometry or opening holes.
+## Building at runtime keeps the repository free of large binary meshes and
+## lets CT-derived trees use exactly the same renderer. The union is generated
+## synchronously in the current SceneTree and immediately freed after baking.
 
-const RADIAL_SEGMENTS := 24
-const SLICES_PER_SEGMENT := 4
-const JOINT_OVERLAP := 0.35   ## fraction of the radius added at each end
-const JOINT_FLARE_MM := 2.0   ## max length of the parent-width carinal flare
-const JOINT_FLARE_FRACTION := 0.35
-const MAX_JOINT_WIDE_FRACTION := 0.5
-
-## Shader union-discard list: larger segments cover the junctions that matter
-## for the tip camera; small subsegmental branches keep all their overlap.
-const LUMEN_UNION_MAX := 32
-const LUMEN_UNION_MIN_RADIUS_MM := 3.25
+const RADIAL_SEGMENTS := 20
+const SPHERE_RADIAL_SEGMENTS := 16
+const SPHERE_RINGS := 8
+const OWNER_GRID_CELL_MM := 16.0
 
 
-static func build(tree: AirwayTree, material: Material = null) -> ArrayMesh:
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	if material != null:
-		st.set_material(material)
+static func build(tree: AirwayTree, material: Material = null,
+		host: Node = null) -> ArrayMesh:
+	var scene := Engine.get_main_loop() as SceneTree
+	var host_node: Node = host if host != null and host.is_inside_tree() else null
+	if host_node == null and scene != null:
+		host_node = scene.root
+	if host_node == null:
+		push_error("AirwayMeshBuilder: no SceneTree node available for CSG union")
+		return ArrayMesh.new()
 
-	for node in tree.nodes:
-		var label := str(node.get("label", ""))
-		var start := tree.start_of(label)
-		var end := tree.end_of(label)
-		var dir := end - start
-		if dir.length() < 0.01:
-			continue
-		dir = dir.normalized()
-		var radius_mouth := tree.radius_of(label)
-		var radius_end := tree.radius_end_of(label)
-		var parent := str(node.get("parent", "")) if node.get("parent") != null else ""
-
-		# At a joint, start as wide as the parent's distal bore so the child
-		# tube covers the parent opening. Narrower children then flare down to
-		# their own mouth radius over JOINT_FLARE_MM.
-		var mesh_start_radius := radius_mouth
-		var joint_wide := 0.0
-		if not parent.is_empty() and tree.has_label(parent):
-			var parent_distal := tree.radius_end_of(parent)
-			if parent_distal > radius_mouth + 0.01:
-				mesh_start_radius = parent_distal
-				var parent_dir := tree.direction_of(parent)
-				var cos_angle := clampf(dir.dot(parent_dir), 0.2, 1.0)
-				var parent_overlap := minf(tree.radius_of(parent), parent_distal) * JOINT_OVERLAP
-				# Remain wide until past the parent's overlapping end plane.
-				joint_wide = parent_overlap / cos_angle + 0.5
-
-		var overlap_start := minf(mesh_start_radius, radius_mouth) * JOINT_OVERLAP
-		var overlap_end := minf(radius_mouth, radius_end) * JOINT_OVERLAP
-		var a := start - dir * overlap_start
-		var b := end + dir * overlap_end
-		var total_len := a.distance_to(b)
-
-		if mesh_start_radius > radius_mouth + 0.01 and joint_wide > 0.0:
-			var wide_len := minf(overlap_start + joint_wide, total_len * MAX_JOINT_WIDE_FRACTION)
-			wide_len = maxf(wide_len, minf(overlap_start, total_len))
-			var wide_end := a + dir * wide_len
-			_add_tapered_tube(st, a, wide_end, mesh_start_radius, mesh_start_radius)
-
-			var remaining := total_len - wide_len
-			var flare_len := minf(JOINT_FLARE_MM, remaining * JOINT_FLARE_FRACTION)
-			var flare_end := wide_end
-			if flare_len > 0.001:
-				flare_end = wide_end + dir * flare_len
-				_add_tapered_tube(st, wide_end, flare_end, mesh_start_radius, radius_mouth)
-			var main_len := total_len - wide_len - flare_len
-			if main_len > 0.001:
-				_add_tapered_tube(st, flare_end, b, radius_mouth, radius_end)
-		else:
-			_add_tapered_tube(st, a, b, radius_mouth, radius_end)
-
-	var mesh := st.commit()
-	return mesh
-
-
-## Parameters for the mucosa shader's lumen-union discard. `origin_m` is the
-## mesh node's world position in metres; the capsule coordinates stay in the
-## tree's millimetre space.
-static func lumen_union_params(tree: AirwayTree, origin_m: Vector3 = Vector3.ZERO) -> Dictionary:
-	var entries: Array = []
+	var combiner := CSGCombiner3D.new()
+	combiner.name = "AirwayUnion"
+	combiner.operation = CSGShape3D.OPERATION_UNION
+	# CSG bakes flat per-face normals by default, which shows as radial seam
+	# wedges on a tube. Smooth across tube/sphere facets but keep the sharp
+	# carinal ridges.
+	combiner.autosmooth = true
+	combiner.smoothing_angle = 60.0
+	# Joints share their endcap sphere centre. Keep only the largest sphere per
+	# centre: the smaller spheres lie entirely inside it, and unioning duplicate
+	# coincident spheres leaves CSG seam artifacts around the junction.
+	var joint_spheres := {}
 	for node in tree.nodes:
 		var label := str(node.get("label", ""))
 		if not tree.has_label(label):
 			continue
-		var r0 := tree.radius_of(label)
-		var r1 := tree.radius_end_of(label)
-		var max_radius := maxf(r0, r1)
-		if max_radius < LUMEN_UNION_MIN_RADIUS_MM:
+		var a: Vector3 = tree.start_of(label)
+		var b: Vector3 = tree.end_of(label)
+		var r0: float = tree.radius_of(label)
+		var r1: float = tree.radius_end_of(label)
+		if a.distance_to(b) < 0.01:
 			continue
-		var a := tree.start_of(label)
-		var b := tree.end_of(label)
-		entries.append([
-			max_radius,
-			Vector4(a.x, a.y, a.z, r0),
-			Vector4(b.x, b.y, b.z, r1),
-		])
-	entries.sort_custom(func(x, y): return x[0] > y[0])
-	if entries.size() > LUMEN_UNION_MAX:
-		entries.resize(LUMEN_UNION_MAX)
-	var starts := PackedVector4Array()
-	var ends := PackedVector4Array()
-	for entry in entries:
-		starts.append(entry[1])
-		ends.append(entry[2])
-	return {
-		"lumen_count": entries.size(),
-		"lumen_a": starts,
-		"lumen_b": ends,
-		"mesh_origin": origin_m,
-	}
+
+		var body := CSGMesh3D.new()
+		body.mesh = _closed_frustum_mesh(a, b, r0, r1)
+		combiner.add_child(body)
+		for cap in [[a, r0], [b, r1]]:
+			var center: Vector3 = cap[0]
+			var radius: float = cap[1]
+			var key := Vector3i(roundi(center.x * 10.0), roundi(center.y * 10.0),
+				roundi(center.z * 10.0))
+			if not joint_spheres.has(key) or radius > float(joint_spheres[key][1]):
+				joint_spheres[key] = [center, radius]
+	for entry in joint_spheres.values():
+		var sphere := CSGSphere3D.new()
+		sphere.radius = float(entry[1])
+		sphere.position = entry[0]
+		sphere.radial_segments = SPHERE_RADIAL_SEGMENTS
+		sphere.rings = SPHERE_RINGS
+		sphere.smooth_faces = true
+		combiner.add_child(sphere)
+
+	host_node.add_child(combiner)
+	combiner._update_shape()
+	var baked: ArrayMesh = combiner.bake_static_mesh()
+	combiner.free()
+	if baked == null:
+		push_error("AirwayMeshBuilder: CSG union produced no mesh")
+		return ArrayMesh.new()
+	return _interior_facing_mesh(tree, baked, material)
+
+
+## One closed, indexed frustum solid with outward normals in tree millimetres.
+## CSG requires a consistently outward-wound closed mesh; the triangle order
+## below was validated against Godot's union (inside-out winding fails to clip).
+static func _closed_frustum_mesh(a: Vector3, b: Vector3,
+		r_start: float, r_end: float) -> ArrayMesh:
+	var axis := (b - a).normalized()
+	var u := axis.cross(Vector3.UP)
+	if u.length_squared() < 0.001:
+		u = axis.cross(Vector3.RIGHT)
+	u = u.normalized()
+	var v := axis.cross(u).normalized()
+
+	var verts := PackedVector3Array()
+	var normals := PackedVector3Array()
+	var indices := PackedInt32Array()
+	for k in RADIAL_SEGMENTS:
+		var angle := TAU * float(k) / float(RADIAL_SEGMENTS)
+		var radial := u * cos(angle) + v * sin(angle)
+		verts.append(a + radial * r_start)
+		normals.append(radial)
+		verts.append(b + radial * r_end)
+		normals.append(radial)
+	var start_center := verts.size()
+	verts.append(a)
+	normals.append(-axis)
+	var end_center := verts.size()
+	verts.append(b)
+	normals.append(axis)
+
+	for k in RADIAL_SEGMENTS:
+		var next := (k + 1) % RADIAL_SEGMENTS
+		var sk := k * 2
+		var ek := k * 2 + 1
+		var sn := next * 2
+		var en := next * 2 + 1
+		for tri in [[sk, ek, en], [sk, en, sn],
+				[start_center, sk, sn], [end_center, en, ek]]:
+			indices.append(tri[0])
+			indices.append(tri[1])
+			indices.append(tri[2])
+
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_NORMAL] = normals
+	arrays[Mesh.ARRAY_INDEX] = indices
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return mesh
+
+
+## The CSG result faces outward (it is the boundary of a solid). The operator's
+## camera is inside the lumen, so reverse every triangle and give each triangle
+## normals from the capsule that owns its surface. That keeps tubes/spheres
+## smoothly shaded and leaves real carinal creases sharp, without the per-vertex
+## capsule-switching streaks.
+static func _interior_facing_mesh(tree: AirwayTree, baked: ArrayMesh,
+		material: Material) -> ArrayMesh:
+	var seg_a := PackedVector3Array()
+	var seg_ab := PackedVector3Array()
+	var seg_len2 := PackedFloat32Array()
+	var seg_r0 := PackedFloat32Array()
+	var seg_r1 := PackedFloat32Array()
+	var seg_mid := PackedVector3Array()
+	var seg_bound2 := PackedFloat32Array()
+	for node in tree.nodes:
+		var label := str(node.get("label", ""))
+		if not tree.has_label(label):
+			continue
+		var a: Vector3 = tree.start_of(label)
+		var b: Vector3 = tree.end_of(label)
+		var r0: float = tree.radius_of(label)
+		var r1: float = tree.radius_end_of(label)
+		seg_a.append(a)
+		seg_ab.append(b - a)
+		seg_len2.append((b - a).length_squared())
+		seg_r0.append(r0)
+		seg_r1.append(r1)
+		seg_mid.append((a + b) * 0.5)
+		var bound := a.distance_to(b) * 0.5 + maxf(r0, r1) + 1.0
+		seg_bound2.append(bound * bound)
+
+	# Spatial grid of segment indices; a triangle centroid only has to test the
+	# few capsules whose bounding boxes overlap its cell.
+	var owner_grid := {}
+	for k in seg_a.size():
+		var a := seg_a[k]
+		var b := a + seg_ab[k]
+		var max_r := maxf(seg_r0[k], seg_r1[k]) + 0.5
+		var lo := Vector3(minf(a.x, b.x) - max_r, minf(a.y, b.y) - max_r,
+			minf(a.z, b.z) - max_r)
+		var hi := Vector3(maxf(a.x, b.x) + max_r, maxf(a.y, b.y) + max_r,
+			maxf(a.z, b.z) + max_r)
+		var lo_cell := Vector3i(floori(lo.x / OWNER_GRID_CELL_MM),
+			floori(lo.y / OWNER_GRID_CELL_MM), floori(lo.z / OWNER_GRID_CELL_MM))
+		var hi_cell := Vector3i(floori(hi.x / OWNER_GRID_CELL_MM),
+			floori(hi.y / OWNER_GRID_CELL_MM), floori(hi.z / OWNER_GRID_CELL_MM))
+		for ix in range(lo_cell.x, hi_cell.x + 1):
+			for iy in range(lo_cell.y, hi_cell.y + 1):
+				for iz in range(lo_cell.z, hi_cell.z + 1):
+					var cell := Vector3i(ix, iy, iz)
+					var bucket: Array = owner_grid.get(cell, [])
+					bucket.append(k)
+					owner_grid[cell] = bucket
+
+	var out := ArrayMesh.new()
+	for s in baked.get_surface_count():
+		var arrays := baked.surface_get_arrays(s)
+		var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+		var src_indices: PackedInt32Array
+		if arrays[Mesh.ARRAY_INDEX] != null:
+			src_indices = arrays[Mesh.ARRAY_INDEX]
+		else:
+			src_indices = PackedInt32Array()
+			src_indices.resize(verts.size())
+			for i in verts.size():
+				src_indices[i] = i
+
+		var out_verts := PackedVector3Array()
+		out_verts.resize(src_indices.size())
+		var out_normals := PackedVector3Array()
+		out_normals.resize(src_indices.size())
+		for t in src_indices.size() / 3:
+			var i0 := src_indices[t * 3]
+			var i1 := src_indices[t * 3 + 1]
+			var i2 := src_indices[t * 3 + 2]
+			var v0 := verts[i0]
+			var v1 := verts[i1]
+			var v2 := verts[i2]
+			var centroid := (v0 + v1 + v2) / 3.0
+
+			# Pick the capsule whose surface this triangle belongs to (the one
+			# with the smallest signed distance at the centroid).
+			var owner := 0
+			var best := INF
+			var cell := Vector3i(floori(centroid.x / OWNER_GRID_CELL_MM),
+				floori(centroid.y / OWNER_GRID_CELL_MM),
+				floori(centroid.z / OWNER_GRID_CELL_MM))
+			var candidates: Array = owner_grid.get(cell, [])
+			if candidates.is_empty():
+				for k in seg_a.size():
+					candidates.append(k)
+			for k in candidates:
+				if centroid.distance_squared_to(seg_mid[k]) > seg_bound2[k]:
+					continue
+				var ab := seg_ab[k]
+				var len2 := seg_len2[k]
+				var t_axis := 0.0
+				if len2 > 0.0001:
+					t_axis = clampf((centroid - seg_a[k]).dot(ab) / len2, 0.0, 1.0)
+				var proj := seg_a[k] + ab * t_axis
+				var radius := lerpf(seg_r0[k], seg_r1[k], t_axis)
+				var sdf := centroid.distance_to(proj) - radius
+				if sdf < best:
+					best = sdf
+					owner = k
+
+			var n0 := _capsule_inward_normal(seg_a[owner], seg_ab[owner],
+				seg_len2[owner], seg_r0[owner], seg_r1[owner], v0)
+			var n1 := _capsule_inward_normal(seg_a[owner], seg_ab[owner],
+				seg_len2[owner], seg_r0[owner], seg_r1[owner], v1)
+			var n2 := _capsule_inward_normal(seg_a[owner], seg_ab[owner],
+				seg_len2[owner], seg_r0[owner], seg_r1[owner], v2)
+
+			# Reverse winding for the interior camera: v0, v2, v1.
+			var base := t * 3
+			out_verts[base] = v0
+			out_normals[base] = n0
+			out_verts[base + 1] = v2
+			out_normals[base + 1] = n2
+			out_verts[base + 2] = v1
+			out_normals[base + 2] = n1
+
+		var out_arrays := []
+		out_arrays.resize(Mesh.ARRAY_MAX)
+		out_arrays[Mesh.ARRAY_VERTEX] = out_verts
+		out_arrays[Mesh.ARRAY_NORMAL] = out_normals
+		out.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, out_arrays)
+		if material != null:
+			out.surface_set_material(out.get_surface_count() - 1, material)
+	return out
+
+
+static func _capsule_inward_normal(a: Vector3, ab: Vector3, len2: float,
+		r0: float, r1: float, p: Vector3) -> Vector3:
+	var t := 0.0
+	if len2 > 0.0001:
+		t = clampf((p - a).dot(ab) / len2, 0.0, 1.0)
+	var proj := a + ab * t
+	var off := p - proj
+	var dist := off.length()
+	if dist > 0.0001:
+		return -off / dist
+	return -Vector3.UP
 
 
 static func default_material() -> StandardMaterial3D:
@@ -141,62 +289,3 @@ static func default_material() -> StandardMaterial3D:
 	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
 	return mat
-
-
-static func _add_tapered_tube(st: SurfaceTool, a: Vector3, b: Vector3,
-		radius_a: float, radius_b: float) -> void:
-	var axis := (b - a).normalized()
-	if axis.length_squared() < 0.000001:
-		return
-	var u := axis.cross(Vector3.UP)
-	if u.length_squared() < 0.001:
-		u = axis.cross(Vector3.RIGHT)
-	u = u.normalized()
-	var v := axis.cross(u).normalized()
-
-	var rings: Array[PackedVector3Array] = []
-	var ring_normals: Array[PackedVector3Array] = []
-	for slice in SLICES_PER_SEGMENT + 1:
-		var t := float(slice) / float(SLICES_PER_SEGMENT)
-		var center := a.lerp(b, t)
-		# Slight sinusoidal bulge keeps the wall from looking machined.
-		var radius := lerpf(radius_a, radius_b, t) * (1.0 + 0.04 * sin(t * PI))
-		var ring := PackedVector3Array()
-		var normals := PackedVector3Array()
-		for k in RADIAL_SEGMENTS:
-			var angle := TAU * float(k) / float(RADIAL_SEGMENTS)
-			var offset := u * cos(angle) * radius + v * sin(angle) * radius
-			ring.append(center + offset)
-			normals.append(-offset.normalized())
-		rings.append(ring)
-		ring_normals.append(normals)
-
-	for slice in SLICES_PER_SEGMENT:
-		var ring_a := rings[slice]
-		var ring_b := rings[slice + 1]
-		var normals_a := ring_normals[slice]
-		var normals_b := ring_normals[slice + 1]
-		for k in RADIAL_SEGMENTS:
-			var next := (k + 1) % RADIAL_SEGMENTS
-			_quad(st,
-				ring_a[k], ring_b[k], ring_b[next], ring_a[next],
-				normals_a[k], normals_b[k], normals_b[next], normals_a[next])
-
-
-static func _quad(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3,
-		na: Vector3, nb: Vector3, nc: Vector3, nd: Vector3) -> void:
-	# Godot treats clockwise winding as front-facing. Wind a,c,b / a,d,c so the
-	# camera inside the lumen is on the front side of the wall; otherwise the
-	# renderer flips the inward normals for back faces and the scope light does
-	# not illuminate the mucosa.
-	_vertex(st, a, na)
-	_vertex(st, c, nc)
-	_vertex(st, b, nb)
-	_vertex(st, a, na)
-	_vertex(st, d, nd)
-	_vertex(st, c, nc)
-
-
-static func _vertex(st: SurfaceTool, position: Vector3, normal: Vector3) -> void:
-	st.set_normal(normal)
-	st.add_vertex(position)
