@@ -101,22 +101,15 @@ void fragment() {
 	colour *= 1.0 - 0.05 * (1.0 - ridge) * ring_amp;
 	colour = mix(colour * vec3(0.95, 0.88, 0.90), colour, cartilage);
 
-	// Glistening wet mucosa: local roughness variation gives specular glints.
+	// Glistening wet mucosa: local roughness variation, lit only by the scope
+	// tip. No emission is used: all brightness comes from the tip spot light.
 	float wet = fbm(p_mm * 0.42 + vec3(21.0, 4.0, 9.0));
 	float wet_mask = smoothstep(0.44, 0.62, wet);
-	// The lens can sit ~2.5 mm from a wall. Suppress broad directional specular
-	// glare and giant wet flecks there (real close-up glints stay small).
+	// The lens can sit ~2.5 mm from a wall. Suppress broad close-range specular
+	// glare there; real close-up glints remain small.
 	float near_wall = 1.0 - smoothstep(0.004, 0.010, length(VERTEX));
 	ALBEDO = colour;
 	ROUGHNESS = mix(roughness_base + 0.10, roughness_base - 0.12, wet_mask);
 	ROUGHNESS = mix(ROUGHNESS, 0.62, near_wall * 0.85);
 	SPECULAR = specular_amount * mix(1.0, 0.25, near_wall);
-
-	float rim = pow(1.0 - clamp(dot(normalize(NORMAL), normalize(VIEW)), 0.0, 1.0), 3.0);
-	// Sparse wet flecks + soft grazing sheen read as a moist, glistening film.
-	float fleck = smoothstep(0.82, 0.96, value_noise(p_mm * 4.8 + vec3(4.0, 8.0, 2.0)))
-		* wet_mask * (0.35 + 0.65 * rim);
-	EMISSION = colour * 0.03 + vec3(0.16, 0.05, 0.05) * rim * 0.10
-		+ vec3(0.92, 0.70, 0.62) * (fleck * 0.45 * (1.0 - near_wall * 0.85)
-		+ rim * wet_mask * 0.10 * (1.0 - near_wall * 0.6));
 }

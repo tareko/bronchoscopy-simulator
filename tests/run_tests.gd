@@ -661,14 +661,43 @@ func _test_endoscopic_visual_setup() -> void:
 			"the scope light must sit at the lens so close walls do not overexpose")
 		_check(torch.light_energy <= 0.2,
 			"the scope light should be subtle, got %.2f" % torch.light_energy)
-	_check(main_node._scope_light_energy(0.1) <= 0.001,
-		"the tip light must switch off when the lens is almost touching the wall")
-	_check(main_node._scope_light_energy(2.8) <= 0.04,
-		"the tip light must stay below the wall-saturation threshold at 2.8 mm")
-	_check(main_node._scope_light_energy(2.8) > 0.02,
-		"the tip light should still supply a soft fill near a wall at 2.8 mm")
-	_check(main_node._scope_light_energy(6.0) >= 0.095,
+
+	# The lungs receive no external/key/ambient lighting: only the tip spot.
+	var external_light := false
+	var env_found := false
+	var env_ambient := 1.0
+	for child in main_node.get_children():
+		if child is DirectionalLight3D:
+			external_light = true
+		if child is WorldEnvironment:
+			env_found = true
+			env_ambient = child.environment.ambient_light_energy
+	_check(not external_light,
+		"no directional/key light should illuminate the lungs from outside")
+	_check(env_found and env_ambient <= 0.001,
+		"ambient fill should be off so the lumen falls off into darkness")
+	_check(main_node._preview_light is OmniLight3D,
+		"the external teaching preview should carry its own light")
+	if main_node._preview_light != null:
+		_check(main_node._preview_light.visible,
+			"the preview light should be available for the external view")
+		main_node._scope_view = true
+		main_node._update_scope_visuals()
+		_check(not main_node._preview_light.visible,
+			"the preview light must be hidden in the endoscopic view")
+	_check(main_node._scope_light_energy(0.1) > 0.005,
+		"the tip light must stay on near the wall because it is the only light")
+	_check(main_node._scope_light_energy(0.1) <= 0.02,
+		"the tip light must dim at 0.1 mm clearance to avoid white blowout")
+	_check(main_node._scope_light_energy(2.8) > 0.03,
+		"the tip light should ramp up as the lens pulls away from the wall")
+	_check(main_node._scope_light_energy(2.8) <= 0.06,
+		"the 2.8 mm tip light should stay below the blowout range")
+	_check(main_node._scope_light_energy(6.0) >= 0.10,
 		"the tip light should be at full strength in the centre of a wide lumen")
+	var mucosa_shader: Shader = load("res://src/anatomy/airway_tissue.gdshader")
+	_check(mucosa_shader != null and not mucosa_shader.code.contains("EMISSION"),
+		"the mucosa shader must not fake self-illumination while the scope is the only light")
 	main_node.scope = EndoscopeScript.new()
 	main_node.scope.bend_axis = Vector3.RIGHT
 	var scope_up: Vector3 = main_node._scope_up(Vector3.DOWN)

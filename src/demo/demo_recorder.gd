@@ -29,6 +29,7 @@ var scope_cam: Camera3D
 var path_lines: MeshInstance3D
 var tip_marker: MeshInstance3D
 var torch: SpotLight3D
+var preview_light: OmniLight3D
 var airway: MeshInstance3D
 var skeleton: MeshInstance3D
 var _centre := Vector3.ZERO
@@ -122,19 +123,16 @@ func _build_stage() -> void:
 	path_lines.material_override = path_mat
 	world.add_child(path_lines)
 
-	var light := DirectionalLight3D.new()
-	light.rotation_degrees = Vector3(-50, 25, 0)
-	light.light_energy = 1.0
-	light.shadow_enabled = false
-	world.add_child(light)
-
+	# No directional/sky fill inside the lungs: the scope tip is the only light.
+	# The external camera is a desk-model teaching view outside the patient, so
+	# it gets its own small preview light, enabled only in the external shots.
 	var we := WorldEnvironment.new()
 	var environment := Environment.new()
 	environment.background_mode = Environment.BG_COLOR
-	environment.background_color = Color(0.015, 0.02, 0.03)
+	environment.background_color = Color(0.005, 0.005, 0.006)
 	environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	environment.ambient_light_color = Color(0.6, 0.55, 0.6)
-	environment.ambient_light_energy = 0.42
+	environment.ambient_light_color = Color(0.0, 0.0, 0.0)
+	environment.ambient_light_energy = 0.0
 	environment.glow_enabled = true
 	environment.glow_intensity = 0.10
 	we.environment = environment
@@ -145,6 +143,14 @@ func _build_stage() -> void:
 	external_cam.near = 0.001
 	external_cam.far = 5.0
 	world.add_child(external_cam)
+	preview_light = OmniLight3D.new()
+	preview_light.light_color = Color(0.95, 0.97, 1.0)
+	preview_light.light_energy = 2.0
+	preview_light.omni_range = 2.0
+	preview_light.omni_attenuation = 1.0
+	preview_light.shadow_enabled = false
+	preview_light.visible = false
+	external_cam.add_child(preview_light)
 
 	scope_cam = Camera3D.new()
 	scope_cam.fov = 92.0
@@ -152,15 +158,15 @@ func _build_stage() -> void:
 	scope_cam.far = 1.0
 	world.add_child(scope_cam)
 
-	# The bronchoscope's own light: small warm spot at the tip. This is what
-	# makes the endoscopic view read as an instrument view rather than a tunnel.
+	# The bronchoscope's own light at the tip is the sole internal illumination:
+	# past the lens everything falls off into darkness toward the carina.
 	torch = SpotLight3D.new()
-	torch.position = Vector3(0, 0, -0.004)
-	torch.light_color = Color(1.0, 0.94, 0.86)
-	torch.light_energy = 0.55
-	torch.spot_range = 0.22
-	torch.spot_angle = 58.0
-	torch.spot_attenuation = 1.8
+	torch.position = Vector3.ZERO
+	torch.light_color = Color(1.0, 0.97, 0.93)
+	torch.light_energy = 0.10
+	torch.spot_range = 0.42
+	torch.spot_angle = 74.0
+	torch.spot_attenuation = 1.0
 	torch.shadow_enabled = false
 	scope_cam.add_child(torch)
 
@@ -268,6 +274,8 @@ func _direct(t: float, dt: float) -> void:
 	path_lines.visible = outside
 	tip_marker.visible = outside
 	torch.visible = not outside and t > 8.0
+	if preview_light != null:
+		preview_light.visible = outside
 
 	# the closing card owns its own caption
 	if t < closing_from:

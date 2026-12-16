@@ -107,19 +107,24 @@ OpenXR panel if you upgrade.
 - **The 890M constraint is bandwidth, not VRAM** (~128 GB/s shared, 61 GB
   unified): texture *memory* is nearly free, fill rate is not. Reducing overdraw
   and render scale buys more than compressing textures.
-- **No shadows, no post-processing** in the airway scene; lighting is a single
-  directional light plus ambient and a dim, short-range warm spot light at the
-  lens. The tip light (at the camera, not ahead of it) is what makes the
-  endoscopic lumen read as a tube. The wall is the CSG union of the capsule
-  solids, flipped so the interior camera sees front faces; its analytic inward
-  normals come from the same capsules, keeping tubes and spheres smooth while
-  carinal creases stay sharp. The mucosa shader uses per-vertex axial/anterior
-  angle/axis-tangent metadata from `AirwayMeshBuilder` to lay C-shaped cartilage
-  rings every ~5.5 mm in the trachea (weaker in main bronchi, absent distally),
-  fading them over the posterior membranous wall; it layers smooth organic
-  mottling, fine branching-vessel colour and sparse wet glints on top. Specular
-  glare and large flecks are suppressed when a wall is within ~10 mm of the lens
-  (the real close-up mode still keeps fine glints), avoiding blown-out ovals.
+- **No scene-wide lights, no shadows, no post-processing** in the airway scene:
+  the lungs are lit only by the scope tip `SpotLight3D` at the lens. There is no
+  directional/key light and the environment ambient energy is zero, so the
+  lumen falls off into darkness toward the carina exactly as in real scope
+  video. Tip-light intensity is scaled with the square of lens-to-wall distance
+  (clearance + 2.45 mm tip radius) so close walls stay readable without white
+  blowout while distant anatomy darkens; the external teaching preview has its
+  own `OmniLight3D`, enabled only outside endoscopic/VR view.
+  The wall is the CSG union of the capsule solids, flipped so the interior
+  camera sees front faces; its analytic inward normals come from the same
+  capsules, keeping tubes and spheres smooth while carinal creases stay sharp.
+  The mucosa shader uses per-vertex axial/anterior angle/axis-tangent metadata
+  from `AirwayMeshBuilder` to lay C-shaped cartilage rings every ~5.5 mm in the
+  trachea (weaker in main bronchi, absent distally), fading them over the
+  posterior membranous wall; it layers smooth organic mottling and fine
+  branching-vessel colour. Wetness comes from roughness/specular response to the
+  tip light — the shader has no emission/self-illumination. Close-range specular
+  is suppressed within ~10 mm of the lens to avoid blown-out ovals.
 
 ## Performance budget (AMD Radeon 890M, 90 Hz)
 
@@ -137,7 +142,7 @@ OpenXR panel if you upgrade.
 The airway wall is a single `ArrayMesh`: a CSG union of the capsule solids
 (≈35k triangles, ≈105k unindexed vertices on the generic tree), baked once at
 load in ~3.4 s on the 890M with analytic normals. Draw calls stay near one.
-The 3-octave mucosa noise/vessel/ring shader measured ~267 fps at 1080p on the
+The 3-octave mucosa noise/vessel/ring shader measured ~308 fps at 1080p on the
 890M in the desktop scene, still well above 90 Hz; stereo VR doubles pixels, so
 profile before adding more layers. Everything expensive (fluid, blood, mucus)
 must be a shader or a small fixed pool of particles.

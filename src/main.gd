@@ -34,6 +34,7 @@ var _tip_marker: MeshInstance3D
 var _camera: Camera3D
 var _scope_camera: Camera3D
 var _scope_torch: SpotLight3D
+var _preview_light: OmniLight3D
 var _hud: Label
 var _origin: XROrigin3D
 var _xr_camera: XRCamera3D
@@ -154,19 +155,17 @@ func _build_scene() -> void:
 	_tip_marker.position = scene_offset
 	add_child(_tip_marker)
 
-	var light := DirectionalLight3D.new()
-	light.rotation_degrees = Vector3(-55, 30, 0)
-	light.light_energy = 1.1
-	light.shadow_enabled = false
-	add_child(light)
-
+	# There is no key/sky light inside the patient: the only illumination in the
+	# airway is the scope's own tip light. The world is black so the lumen falls
+	# off into darkness with distance, as in real bronchoscopy.
 	var ambient := WorldEnvironment.new()
+	ambient.name = "DarkEnvironment"
 	var env := Environment.new()
 	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color(0.02, 0.02, 0.03)
+	env.background_color = Color(0.005, 0.005, 0.006)
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.55, 0.5, 0.58)
-	env.ambient_light_energy = 0.55
+	env.ambient_light_color = Color(0.0, 0.0, 0.0)
+	env.ambient_light_energy = 0.0
 	ambient.environment = env
 	add_child(ambient)
 
@@ -178,6 +177,19 @@ func _build_scene() -> void:
 	add_child(_camera)
 	_camera.current = true
 
+	# The external teaching view is outside the patient, so it can be lit like a
+	# model on a desk. This light is hidden in endoscopic/VR view and the lungs
+	# themselves remain lit only by the scope tip.
+	var preview_light := OmniLight3D.new()
+	preview_light.name = "PreviewLight"
+	preview_light.light_color = Color(0.95, 0.97, 1.0)
+	preview_light.light_energy = 1.2
+	preview_light.omni_range = 1.2
+	preview_light.omni_attenuation = 1.0
+	preview_light.shadow_enabled = false
+	_camera.add_child(preview_light)
+	_preview_light = preview_light
+
 	_scope_camera = Camera3D.new()
 	_scope_camera.name = "ScopeCamera"
 	_scope_camera.fov = 92.0
@@ -185,21 +197,18 @@ func _build_scene() -> void:
 	_scope_camera.far = 1.0
 	add_child(_scope_camera)
 
-	# The bronchoscope's own light at the tip: a warm spot that falls off with
-	# distance, giving the wall a bright near ring and darkening toward the
-	# carina. Without it the directional key light puts a flat terminator across
-	# the lumen and the endoscopic view reads as a wall, not a tube.
+	# The bronchoscope's tip is the only light source inside the lumen: a warm
+	# spot that falls off with distance, giving the wall a bright near ring and
+	# darkening toward the carina. Keep it at the lens, not a few mm ahead, so
+	# close walls are lit evenly rather than clipped by a light in the mucosa.
 	var torch := SpotLight3D.new()
 	torch.name = "ScopeLight"
-	# At the camera itself, not a few mm ahead: when the tip is deflected close
-	# to a wall, a light ahead of the lens ends up almost touching (or inside)
-	# the wall and overexposes the view.
 	torch.position = Vector3.ZERO
-	torch.light_color = Color(1.0, 0.94, 0.86)
+	torch.light_color = Color(1.0, 0.97, 0.93)
 	torch.light_energy = 0.10
-	torch.spot_range = 0.22
+	torch.spot_range = 0.42
 	_scope_torch = torch
-	torch.spot_angle = 58.0
+	torch.spot_angle = 74.0
 	torch.spot_attenuation = 1.0
 	torch.shadow_enabled = false
 	_scope_camera.add_child(torch)
@@ -340,6 +349,8 @@ func _update_visuals() -> void:
 func _update_scope_visuals() -> void:
 	# Hide the line overlay in the endoscopic camera view; show it in the
 	# external preview and in VR, where the player's head is outside the airway.
+	if _preview_light != null:
+		_preview_light.visible = not _scope_view and _xr_camera == null
 	var show_visual := _xr_camera != null or not _scope_view
 	_scope_lines.visible = show_visual
 	_tip_marker.visible = show_visual
@@ -412,20 +423,17 @@ func _aim(camera: Camera3D, target: Vector3, forward: Vector3) -> void:
 ## (Q/E) visibly rolls the image. Using world-up here snapped 90° as soon as the
 ## tip tilted and made opposite deflections (A vs D) look like the same
 ## mirror-symmetric view.
-## Ease the tip light off as the lens approaches the wall; a full-power spot
-## 2.5 mm from the mucosa blows the image out to white.
+## The tip light is the only illumination inside the airway. Its intensity is
+## scaled with the square of lens-to-wall distance: a spot pulling back from a
+## wall gets brighter, so the wall stays readable without white blowout, while
+## the far carina falls off into darkness as it does in real scope video.
 func _scope_light_energy(clearance_mm: float) -> float:
-	# Measured saturation thresholds: clearance 0.1 mm tolerates < 0.025,
-	# 1.8 mm < 0.03, 2.8 mm < 0.05. Turn the tip light off once the lens is
-	# within 2 mm of the wall (there is still ambient + the key light), ramp it
-	# up through the mid range and reach full strength only in a wide lumen.
-	if clearance_mm <= 2.0:
-		return 0.0
-	if clearance_mm <= 3.0:
-		return lerpf(0.0, 0.04, clearance_mm - 2.0)
-	if clearance_mm <= 4.0:
-		return lerpf(0.04, 0.05, clearance_mm - 3.0)
-	return lerpf(0.05, 0.10, clampf((clearance_mm - 4.0) / 2.0, 0.0, 1.0))
+	const TIP_RADIUS_MM := 2.45
+	const CENTER_ENERGY := 0.10
+	const CENTER_DISTANCE_MM := 8.0
+	var lamp_to_wall := maxf(clearance_mm, 0.0) + TIP_RADIUS_MM
+	var ratio := lamp_to_wall / CENTER_DISTANCE_MM
+	return CENTER_ENERGY * ratio * ratio
 
 
 func _scope_up(forward: Vector3) -> Vector3:
