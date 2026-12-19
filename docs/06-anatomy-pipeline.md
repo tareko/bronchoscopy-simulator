@@ -69,7 +69,12 @@ CSG and derives analytic normals from them, so the visible wall and the collisio
 wall agree along each segment and at every junction. For the oral entry, the
 capsule `ENTRY` is unchanged, while `src/anatomy/oral_anatomy.gd` adds separate
 visual teaching nodes (teeth, tongue, palate, uvula, epiglottis, vestibular and
-true vocal folds) with a 6 mm glottic opening; these do not alter collision. Validation rejects non-mm units, duplicate labels, missing
+true vocal folds) with a 6 mm glottic opening; these do not alter collision.
+The oral nodes are parametric sculpted meshes (dental arches and shaped crowns,
+gingiva, lofted tongue with median sulcus/papillae, vaulted palate with rugae,
+teardrop uvula, curved leaf epiglottis, curved tapered fold ribbons,
+arytenoid/corniculate mounds) with an enamel shader and a vascular-wet mucosa
+shader (no emission). Validation rejects non-mm units, duplicate labels, missing
 geometry, multiple roots and parent cycles; the generator additionally asserts
 that every scored segment is enterable with the default 4.9 mm scope.
 

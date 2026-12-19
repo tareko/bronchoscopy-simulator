@@ -10,6 +10,9 @@ uniform vec3 vessel_colour : source_color = vec3(0.45, 0.10, 0.13);
 uniform float roughness_base = 0.30;
 uniform float specular_amount = 0.70;
 uniform float mottle_scale = 1.0;
+uniform float bump_strength = 0.55;
+uniform float papilla_amount = 0.0;
+uniform vec3 papilla_colour : source_color = vec3(0.78, 0.50, 0.45);
 
 float hash13(vec3 p) {
 	p = fract(p * 0.1031);
@@ -56,9 +59,29 @@ void fragment() {
 
 	float vessel_a = ridged(p_mm * 0.07 + vec3(13.0, 7.0, 23.0));
 	float vessel_b = ridged(p_mm * 0.21 + vec3(3.0, 17.0, 5.0));
+	float vessel_c = ridged(p_mm * 0.55 + vec3(8.0, 2.0, 19.0));
 	float vessels = smoothstep(0.93, 1.0, vessel_a) * 0.24
-		+ smoothstep(0.96, 1.0, vessel_b) * 0.12;
+		+ smoothstep(0.96, 1.0, vessel_b) * 0.12
+		+ smoothstep(0.97, 1.0, vessel_c) * 0.08;
 	colour = mix(colour, vessel_colour, clamp(vessels, 0.0, 0.30));
+
+	// Tongue papillae / glandular speckles: small pale bumps and colour spots.
+	float pap = smoothstep(0.58, 0.88, value_noise(p_mm * 2.2 + vec3(4.0, 9.0, 6.0)));
+	colour = mix(colour, papilla_colour, pap * papilla_amount);
+
+	// Fine micro-bump: perturb the world normal from a value-noise gradient.
+	// This gives oral mucosa pores/papillary grain under the moving tip light.
+	vec3 n_world = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	float eps = 0.7;
+	vec3 bp = p_mm * 1.35 + vec3(31.0, 17.0, 5.0);
+	float b0 = value_noise(bp);
+	float bx = value_noise(bp + vec3(eps, 0.0, 0.0));
+	float by = value_noise(bp + vec3(0.0, eps, 0.0));
+	float bz = value_noise(bp + vec3(0.0, 0.0, eps));
+	vec3 grad = vec3(bx - b0, by - b0, bz - b0) / eps;
+	grad -= n_world * dot(grad, n_world);
+	n_world = normalize(n_world - grad * bump_strength);
+	NORMAL = normalize((VIEW_MATRIX * vec4(n_world, 0.0)).xyz);
 
 	float wet = fbm(p_mm * 0.42 + vec3(21.0, 4.0, 9.0));
 	float wet_mask = smoothstep(0.44, 0.62, wet);
@@ -66,7 +89,7 @@ void fragment() {
 	// (the way the scope camera does) so tongue and folds stay pink rather than
 	// clipping to white; the tip light remains the only illumination.
 	float lens_prox = 1.0 - smoothstep(0.003, 0.018, length(VERTEX));
-	ALBEDO = colour * mix(1.0, 0.30, lens_prox);
+	ALBEDO = colour * mix(1.0, 0.26, lens_prox);
 	ROUGHNESS = mix(roughness_base + 0.10, roughness_base - 0.12, wet_mask);
 	ROUGHNESS = mix(ROUGHNESS, 0.75, lens_prox * 0.80);
 	SPECULAR = specular_amount * mix(1.0, 0.18, lens_prox);

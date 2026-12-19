@@ -9,7 +9,7 @@ kinematics, metrics log, procedural airway renderer, headless test suite and VR
 input adapter work today. The cases and debrief UI are the current build target
 (see [docs/09-roadmap.md](docs/09-roadmap.md)).
 
-[![tests](https://img.shields.io/badge/tests-271%20passing-brightgreen)](tests/run_tests.gd)
+[![tests](https://img.shields.io/badge/tests-276%20passing-brightgreen)](tests/run_tests.gd)
 [![licence](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
 
 ---
@@ -81,11 +81,11 @@ app logs a warning and falls back to desktop mode instead of blocking on a modal
 godot --headless --path . --script tests/run_tests.gd
 ```
 
-271 checks covering anatomy loading and validation, laterality, lumen clamping,
+276 checks covering anatomy loading and validation, laterality, lumen clamping,
 passability and reachability of every scored segment, CSG union wall mesh with
 analytic normals (no internal junction walls or holes), tracheal ring metadata and
 ring-strength gradient, scope-only lighting (no key/ambient, preview light hidden),
-oral/laryngeal anatomy nodes, glottic opening passability, entry stage labels,
+sculpted oral/laryngeal mesh density and lit winding, glottic opening passability, entry stage labels,
 mesh/collision agreement,
 insertion/withdrawal, blocking, DC/SP metrics and rubric scoring, session
 round-trip export, VR input defaults, the committed OpenXR action map, and a
@@ -99,7 +99,7 @@ scripted autopilot that navigates to the right lower lobe's superior segment
 | Bronchial tree model (85 segments, Boyden nomenclature, depths from incisors) | working |
 | Lumen-aware scope kinematics (lever + torque + insertion, wall contact) | working |
 | Runtime CSG-union airway wall matching the capsule collision model, tracheal cartilage rings, vascular/wet mucosa shading, scope-tip-only illumination (no key/ambient inside) (no binary assets) | working |
-| Visual oral/laryngeal passage: teeth, tongue, palate, uvula, epiglottis, false/true vocal folds with a 6 mm passable glottis, plus oral → pharynx → larynx stage labels/prompt | working |
+| Visual oral/laryngeal passage: sculpted U-shaped arches with shaped incisors/canines/premolars/molars and gingiva, papillated lofted tongue with median sulcus, vaulted palate with rugae, teardrop uvula, curved crescent epiglottis, curved tapered vestibular/vocal fold bands, arytenoid/corniculate mounds, enamel and vascular-wet mucosa shaders, 6 mm passable glottis, oral → pharynx → larynx stage labels/prompt | working |
 | Session event log, metrics, rubric scoring, JSON/CSV export, autosave on quit/reset, re-loadable session | working |
 | Desktop preview mode + keyboard control (with visible scope path/tip) | working |
 | 3D-printable scope prop: spring lever, AS5600, Tracker shoe | designed (STLs committed) |

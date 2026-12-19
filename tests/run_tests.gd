@@ -664,13 +664,44 @@ func _test_endoscopic_visual_setup() -> void:
 				"VocalFoldRight", "VocalFoldLeft", "UpperTooth0", "LowerTooth0"]:
 			_check(main_node._oral_anatomy.get_node_or_null(node_name) != null,
 				"oral anatomy should include %s" % node_name)
-		var fold_right: Node3D = main_node._oral_anatomy.get_node_or_null("VocalFoldRight")
-		var fold_left: Node3D = main_node._oral_anatomy.get_node_or_null("VocalFoldLeft")
-		if fold_right != null and fold_left != null:
-			var opening: float = absf(fold_right.position.z - fold_left.position.z) \
-				- 2.0 * fold_right.scale.z
-			_check(opening > 4.9 + 0.2,
-				"glottic opening %.2f mm should pass the 4.9 mm scope" % opening)
+		# The oral anatomy must be sculpted parametric geometry, not primitive
+		# ellipsoids: check vertex density and that the front-face winding is
+		# paired with lumen-facing normals (the cull-disabled lit front faces).
+		var tongue_node: MeshInstance3D = main_node._oral_anatomy.get_node_or_null("Tongue")
+		if tongue_node != null:
+			var tongue_arrays := tongue_node.mesh.surface_get_arrays(0)
+			var tongue_verts: PackedVector3Array = tongue_arrays[Mesh.ARRAY_VERTEX]
+			var tongue_norms: PackedVector3Array = tongue_arrays[Mesh.ARRAY_NORMAL]
+			var tongue_idx: PackedInt32Array = tongue_arrays[Mesh.ARRAY_INDEX]
+			_check(tongue_verts.size() >= 800,
+				"tongue should be a dense lofted surface, got %d vertices" % tongue_verts.size())
+			if tongue_idx.size() >= 3:
+				var face_n := (tongue_verts[tongue_idx[1]] - tongue_verts[tongue_idx[0]]).cross(
+					tongue_verts[tongue_idx[2]] - tongue_verts[tongue_idx[0]])
+				var vert_n := (tongue_norms[tongue_idx[0]] + tongue_norms[tongue_idx[1]]
+					+ tongue_norms[tongue_idx[2]]).normalized()
+				_check(face_n.dot(vert_n) < 0.0,
+					"sculpted tongue front winding should light from lumen normals")
+		var palate_node: MeshInstance3D = main_node._oral_anatomy.get_node_or_null("Palate")
+		if palate_node != null:
+			var palate_arrays := palate_node.mesh.surface_get_arrays(0)
+			var palate_verts: PackedVector3Array = palate_arrays[Mesh.ARRAY_VERTEX]
+			_check(palate_verts.size() >= 700,
+				"palate should be a dense vaulted surface, got %d vertices" % palate_verts.size())
+		var epiglottis_node: MeshInstance3D = main_node._oral_anatomy.get_node_or_null("Epiglottis")
+		if epiglottis_node != null:
+			var epi_arrays := epiglottis_node.mesh.surface_get_arrays(0)
+			var epi_verts: PackedVector3Array = epi_arrays[Mesh.ARRAY_VERTEX]
+			_check(epi_verts.size() >= 500,
+				"epiglottis should be a curved leaf surface, got %d vertices" % epi_verts.size())
+		var tooth_node: MeshInstance3D = main_node._oral_anatomy.get_node_or_null("UpperTooth4")
+		if tooth_node != null:
+			var tooth_arrays := tooth_node.mesh.surface_get_arrays(0)
+			var tooth_verts: PackedVector3Array = tooth_arrays[Mesh.ARRAY_VERTEX]
+			_check(tooth_verts.size() >= 100,
+				"teeth should be shaped crown meshes, got %d vertices" % tooth_verts.size())
+		_check(OralAnatomyScript.GLOTTIC_OPENING_MM > 4.9 + 0.2,
+			"glottic opening %.2f mm should pass the 4.9 mm scope" % OralAnatomyScript.GLOTTIC_OPENING_MM)
 	_check(main_node._entry_stage(20.0) == "oral cavity",
 		"early ENTRY should read as the oral cavity")
 	_check(main_node._entry_stage(70.0) == "oropharynx",
