@@ -218,10 +218,7 @@ func _resample() -> void:
 	var source := path
 	for pass_index in 2:
 		var total := _polyline_length(source)
-		# Round up the tiny floating residue (47.99996 / 8 was truncating to
-		# 5 and dropping the proximal sample ~10 mm from the entry).
-		var count := mini(maxi(int(floor(total / node_spacing_mm + 0.0001)), 1),
-			max_points - 1)
+		var count := mini(int(total / node_spacing_mm), max_points - 1)
 		var start_len := maxf(total - float(count) * node_spacing_mm, 0.0)
 		var lengths := PackedFloat32Array()
 		for k in range(count + 1):

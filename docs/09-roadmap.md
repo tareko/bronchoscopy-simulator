@@ -10,7 +10,7 @@ Order is chosen so the riskiest assumptions fail early.
 - [x] Scope kinematics: lever + torque + insertion, lumen clamping, wall slide
 - [x] Event-sourced metrics with DC, SP, PT, AIT, wall contacts
 - [x] Desktop mode, procedural airway mesh, OpenXR bootstrap
-- [x] 289 headless checks including a scripted navigation autopilot and CI
+- [x] 255 headless checks including a scripted navigation autopilot and CI
 
 ## M1 — VR interaction (next)
 

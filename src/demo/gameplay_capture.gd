@@ -123,10 +123,6 @@ func _run() -> void:
 					float(command["roll"]), DT)
 				log.track_frame(DT, report)
 		main._update_visuals()
-		# The external head is preview-only; never let it cover the endoscopic
-		# capture near the tight laryngeal bend.
-		if phase == "nav" and main._head_anatomy != null:
-			main._head_anatomy.visible = false
 		await RenderingServer.frame_post_draw
 		var image: Image = root.get_texture().get_image()
 		image.save_png("%s/frame_%05d.png" % [out_dir, frame])

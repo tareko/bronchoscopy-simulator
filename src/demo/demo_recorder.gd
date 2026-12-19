@@ -30,9 +30,6 @@ var path_lines: MeshInstance3D
 var tip_marker: MeshInstance3D
 var torch: SpotLight3D
 var preview_light: OmniLight3D
-var head_node: Node3D
-const OralAnatomyScript := preload("res://src/anatomy/oral_anatomy.gd")
-const HeadAnatomyScript := preload("res://src/anatomy/head_anatomy.gd")
 var airway: MeshInstance3D
 var skeleton: MeshInstance3D
 var _centre := Vector3.ZERO
@@ -87,16 +84,6 @@ func _build_stage() -> void:
 	airway.material_override = tissue
 	airway.scale = Vector3.ONE * MM
 	world.add_child(airway)
-	var oral_frame := Node3D.new()
-	oral_frame.scale = Vector3.ONE * MM
-	world.add_child(oral_frame)
-	var oral: Node3D = OralAnatomyScript.build()
-	oral.transform = OralAnatomyScript.entry_transform(tree)
-	oral_frame.add_child(oral)
-	var head: Node3D = HeadAnatomyScript.build(tree, world)
-	head.scale = Vector3.ONE * MM
-	world.add_child(head)
-	head_node = head
 	_bounds()
 
 	var skeleton_mat := StandardMaterial3D.new()
@@ -289,8 +276,6 @@ func _direct(t: float, dt: float) -> void:
 	torch.visible = not outside and t > 8.0
 	if preview_light != null:
 		preview_light.visible = outside
-	if head_node != null:
-		head_node.visible = outside
 
 	# the closing card owns its own caption
 	if t < closing_from:

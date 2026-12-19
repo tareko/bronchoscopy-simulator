@@ -58,7 +58,6 @@ Per frame, given `insert_mm`, `lever` (−1..1) and `roll_deg`:
 | Wall slide bias | playability at bifurcations | slightly "helpful"; expert mode sets it to ~0.2 |
 | Contact force is a distance proxy | no force sensor | haptics are qualitative |
 | Single scope radius | simpler collision | no tool-dependent stiffness (forceps stiffen the scope in reality) |
-| Oral/laryngeal passage is sculpted visual teaching geometry | anatomically shaped crowns/gingiva, papillated tongue, vaulted rugae palate, teardrop uvula, curved leaf epiglottis, curved fold ribbons, arytenoids, enamel/oral mucosa shaders; plus external head/neck with skin/hair/eyes/lips | no collision for oral structures (only the visual 6 mm glottic opening; collision stays the capsule lumen), so an off-centre tip can clip a fold; the head is parametric art, not a patient scan; external head is hidden in scope view, laryngeal folds hidden after passing depth 130 |
 
 V2 replaces steps 1–5 with a position-based chain (distance + bending constraints,
 collision against the capsule lumen) or a Cosserat rod, behind the same public

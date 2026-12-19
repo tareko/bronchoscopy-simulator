@@ -9,7 +9,6 @@ extends SceneTree
 
 const AirwayTreeScript := preload("res://src/anatomy/airway_tree.gd")
 const AirwayMeshBuilderScript := preload("res://src/anatomy/airway_mesh_builder.gd")
-const OralAnatomyScript := preload("res://src/anatomy/oral_anatomy.gd")
 const EndoscopeScript := preload("res://src/scope/endoscope.gd")
 const ProcedureLogScript := preload("res://src/metrics/procedure_log.gd")
 const LeverMapperScript := preload("res://src/scope/lever_mapper.gd")
@@ -159,8 +158,7 @@ func _test_scope_insert_and_withdraw() -> void:
 	var scope = _new_scope(tree)
 
 	scope.reset()
-	_check(scope.get_tip().distance_to(tree.start_of("ENTRY")) < 0.01,
-		"tip should start at the tilted incisors position")
+	_check(scope.get_tip().distance_to(Vector3.ZERO) < 0.01, "tip should start at the incisors")
 
 	# Push down the trachea, keeping the lever neutral.
 	for i in 120:
@@ -653,83 +651,6 @@ func _test_endoscopic_visual_setup() -> void:
 	main_node._build_scene()
 	_check(main_node._airway_mesh.material_override is ShaderMaterial,
 		"the airway should use the shared procedural mucosa shader")
-
-	# The oral/laryngeal passage: teeth, tongue, palate, uvula, epiglottis and
-	# false/true vocal folds must exist, with the glottic opening wider than the
-	# 4.9 mm scope so a centred insertion can actually pass through.
-	_check(main_node._oral_anatomy != null,
-		"the airway scene should include the oral/laryngeal passage anatomy")
-	if main_node._oral_anatomy != null:
-		for node_name in ["Tongue", "Palate", "Uvula", "Epiglottis",
-				"VestibularFoldRight", "VestibularFoldLeft",
-				"VocalFoldRight", "VocalFoldLeft", "UpperTooth0", "LowerTooth0",
-				"Lips", "OralLining"]:
-			_check(main_node._oral_anatomy.get_node_or_null(node_name) != null,
-				"oral anatomy should include %s" % node_name)
-		# The oral anatomy must be sculpted parametric geometry, not primitive
-		# ellipsoids: check vertex density and that the front-face winding is
-		# paired with lumen-facing normals (the cull-disabled lit front faces).
-		var tongue_node: MeshInstance3D = main_node._oral_anatomy.get_node_or_null("Tongue")
-		if tongue_node != null:
-			var tongue_arrays := tongue_node.mesh.surface_get_arrays(0)
-			var tongue_verts: PackedVector3Array = tongue_arrays[Mesh.ARRAY_VERTEX]
-			var tongue_norms: PackedVector3Array = tongue_arrays[Mesh.ARRAY_NORMAL]
-			var tongue_idx: PackedInt32Array = tongue_arrays[Mesh.ARRAY_INDEX]
-			_check(tongue_verts.size() >= 800,
-				"tongue should be a dense lofted surface, got %d vertices" % tongue_verts.size())
-			if tongue_idx.size() >= 3:
-				var face_n := (tongue_verts[tongue_idx[1]] - tongue_verts[tongue_idx[0]]).cross(
-					tongue_verts[tongue_idx[2]] - tongue_verts[tongue_idx[0]])
-				var vert_n := (tongue_norms[tongue_idx[0]] + tongue_norms[tongue_idx[1]]
-					+ tongue_norms[tongue_idx[2]]).normalized()
-				_check(face_n.dot(vert_n) < 0.0,
-					"sculpted tongue front winding should light from lumen normals")
-		var palate_node: MeshInstance3D = main_node._oral_anatomy.get_node_or_null("Palate")
-		if palate_node != null:
-			var palate_arrays := palate_node.mesh.surface_get_arrays(0)
-			var palate_verts: PackedVector3Array = palate_arrays[Mesh.ARRAY_VERTEX]
-			_check(palate_verts.size() >= 700,
-				"palate should be a dense vaulted surface, got %d vertices" % palate_verts.size())
-		var epiglottis_node: MeshInstance3D = main_node._oral_anatomy.get_node_or_null("Epiglottis")
-		if epiglottis_node != null:
-			var epi_arrays := epiglottis_node.mesh.surface_get_arrays(0)
-			var epi_verts: PackedVector3Array = epi_arrays[Mesh.ARRAY_VERTEX]
-			_check(epi_verts.size() >= 500,
-				"epiglottis should be a curved leaf surface, got %d vertices" % epi_verts.size())
-		var tooth_node: MeshInstance3D = main_node._oral_anatomy.get_node_or_null("UpperTooth4")
-		if tooth_node != null:
-			var tooth_arrays := tooth_node.mesh.surface_get_arrays(0)
-			var tooth_verts: PackedVector3Array = tooth_arrays[Mesh.ARRAY_VERTEX]
-			_check(tooth_verts.size() >= 100,
-				"teeth should be shaped crown meshes, got %d vertices" % tooth_verts.size())
-		_check(OralAnatomyScript.GLOTTIC_OPENING_MM > 4.9 + 0.2,
-			"glottic opening %.2f mm should pass the 4.9 mm scope" % OralAnatomyScript.GLOTTIC_OPENING_MM)
-
-		# A real head with a face/hair/lips and a neck attached to the tilted
-		# oral route; depth 130 still maps exactly onto the vocal-cord point.
-		_check(tree.start_of("ENTRY").z > 50.0 and tree.start_of("ENTRY").y < -20.0,
-			"the mouth should sit in front of and below the eyes on the head")
-		_check(tree.end_of("ENTRY").distance_to(Vector3(0.0, -130.0, 0.0)) < 0.01,
-			"the tilted oral route must still end at the vocal-cord point")
-		var frame := OralAnatomyScript.entry_transform(tree)
-		_check(frame.origin.distance_to(tree.start_of("ENTRY")) < 0.01,
-			"oral frame origin should be the incisors/mouth")
-		_check((frame * Vector3(0.0, -130.0, 0.0)).distance_to(tree.end_of("ENTRY")) < 0.01,
-			"oral frame depth 130 should land on the vocal-cord point")
-		_check(main_node._head_anatomy != null,
-			"the scene should include an external head/neck attached to the airway")
-		if main_node._head_anatomy != null:
-			for head_name in ["HeadSkin", "Hair", "EyeRight", "EyebrowRight0"]:
-				_check(main_node._head_anatomy.get_node_or_null(head_name) != null,
-					"head anatomy should include %s" % head_name)
-	_check(main_node._entry_stage(20.0) == "oral cavity",
-		"early ENTRY should read as the oral cavity")
-	_check(main_node._entry_stage(70.0) == "oropharynx",
-		"mid ENTRY should read as the oropharynx")
-	_check(main_node._entry_stage(110.0).begins_with("larynx"),
-		"late ENTRY should read as the larynx")
-	_check(main_node._entry_stage(128.0).contains("vocal"),
-		"the final ENTRY stage should name the vocal cords")
 	_check(main_node._scope_camera.get_node_or_null("ScopeLight") is SpotLight3D,
 		"the scope camera should carry a tip spot light")
 	if main_node._scope_camera.get_node_or_null("ScopeLight") != null:
@@ -786,9 +707,7 @@ func _test_endoscopic_visual_setup() -> void:
 		"the endoscopic camera up must stay perpendicular to the heading")
 	main_node.free()
 
-	# A and D are opposite signs of the same lever request. Measure the deflection
-	# relative to a straight (no-lever) run: the tilted entry turns the bending
-	# plane, so the old absolute Z-sign test no longer describes "opposite".
+	# A and D are opposite signs of the same lever request.
 	var neg = EndoscopeScript.new()
 	neg.tree = tree
 	neg.reset()
@@ -801,27 +720,11 @@ func _test_endoscopic_visual_setup() -> void:
 	pos.reset()
 	for i in 170:
 		pos.advance(1.0, 0.0, 0.0, 1.0 / 90.0)
-	# Equal-insertion baseline (same 15 advance calls, neutral lever).
-	var straight = EndoscopeScript.new()
-	straight.tree = tree
-	straight.reset()
-	for i in 170:
-		straight.advance(1.0, 0.0, 0.0, 1.0 / 90.0)
-	for i in 15:
-		straight.advance(0.5, 0.0, 0.0, 1.0 / 90.0)
-	var base_tip: Vector3 = straight.get_tip()
-	var base_dir: Vector3 = straight.get_tip_direction()
 	for i in 15:
 		pos.advance(0.5, 1.0, 0.0, 1.0 / 90.0)
-	var neg_disp := neg.get_tip() - base_tip
-	var pos_disp := pos.get_tip() - base_tip
-	_check(neg_disp.length() > 0.2 and pos_disp.length() > 0.2,
-		"both lever signs should actually deflect the tip")
-	_check(neg_disp.dot(pos_disp) < 0.0,
+	_check(neg.get_tip().z * pos.get_tip().z < 0.0,
 		"opposite lever signs must move the tip to opposite sides")
-	var neg_turn := neg.get_tip_direction() - base_dir
-	var pos_turn := pos.get_tip_direction() - base_dir
-	_check(neg_turn.dot(pos_turn) < 0.0,
+	_check(neg.get_tip_direction().z * pos.get_tip_direction().z < 0.0,
 		"opposite lever signs must point the tip in opposite directions")
 	var input_main = MainScript.new()
 	input_main._register_desktop_actions()
@@ -917,10 +820,8 @@ func _test_schema_contract_and_validation() -> void:
 	var minimal_scope = EndoscopeScript.new()
 	minimal_scope.tree = minimal
 	minimal_scope.reset()
-	_check(minimal_scope.tip_dir.distance_to(minimal.direction_of("ENTRY")) < 0.01,
-		"entry heading should derive from the tilted geometry when direction is absent")
-	_check(minimal_scope.tip_dir.z < -0.5,
-		"the tilted oral entry should head posteriorly/down toward the vocal cords")
+	_check(minimal_scope.tip_dir.distance_to(Vector3.DOWN) < 0.01,
+		"entry heading should derive from geometry when direction is absent")
 
 	var bad_units := _unit_tree()
 	bad_units["units"] = "cm"

@@ -1,8 +1,5 @@
 extends Node3D
 
-const OralAnatomyScript := preload("res://src/anatomy/oral_anatomy.gd")
-const HeadAnatomyScript := preload("res://src/anatomy/head_anatomy.gd")
-
 ## Desktop entry point and VR bootstrap.
 ##
 ## Runs headless-friendly: with no headset the scene is driven from the
@@ -32,9 +29,6 @@ var scope: Endoscope
 var log: ProcedureLog
 
 var _airway_mesh: MeshInstance3D
-var _oral_anatomy: Node3D
-var _oral_frame: Node3D
-var _head_anatomy: Node3D
 var _scope_lines: MeshInstance3D
 var _tip_marker: MeshInstance3D
 var _camera: Camera3D
@@ -124,10 +118,7 @@ func _start_log() -> void:
 func _build_scene() -> void:
 	_airway_mesh = MeshInstance3D.new()
 	_airway_mesh.name = "Airway"
-	# Keep the full CSG union so the glottis stays open; the sculpted oral
-	# cavity liner sits just inside the ENTRY tube radius and hides its wall.
-	_airway_mesh.mesh = AirwayMeshBuilder.build(tree,
-		AirwayMeshBuilder.default_material(), self)
+	_airway_mesh.mesh = AirwayMeshBuilder.build(tree, AirwayMeshBuilder.default_material(), self)
 	# Procedural mucosa, shared with the demo renderer: without it the inside of
 	# a wide tube reads as flat lit/unlit planes rather than a lumen.
 	var tissue := ShaderMaterial.new()
@@ -136,22 +127,6 @@ func _build_scene() -> void:
 	_airway_mesh.scale = Vector3.ONE * MM_TO_M
 	_airway_mesh.position = scene_offset
 	add_child(_airway_mesh)
-
-	# Sculpted head/neck around the mouth, plus the oral anatomy in the tilted
-	# ENTRY frame (local origin incisors, depth 130 at the vocal cords). They
-	# are visual anatomy; collision stays the capsule tree.
-	_oral_frame = Node3D.new()
-	_oral_frame.name = "OralFrame"
-	_oral_frame.position = scene_offset
-	_oral_frame.scale = Vector3.ONE * MM_TO_M
-	add_child(_oral_frame)
-	_oral_anatomy = OralAnatomyScript.build()
-	_oral_anatomy.transform = OralAnatomyScript.entry_transform(tree)
-	_oral_frame.add_child(_oral_anatomy)
-	_head_anatomy = HeadAnatomyScript.build(tree, self)
-	_head_anatomy.position = scene_offset
-	_head_anatomy.scale = Vector3.ONE * MM_TO_M
-	add_child(_head_anatomy)
 
 	# Visible scope path and tip marker for the external preview / VR view.
 	_scope_lines = MeshInstance3D.new()
@@ -364,17 +339,9 @@ func _update_visuals() -> void:
 	var label := scope.get_current_label()
 	var depth := scope.get_insertion_depth_mm()
 	var clearance := scope.get_wall_clearance_mm()
-	var region := ""
-	if label == "ENTRY":
-		region = _entry_stage(depth)
-	var segment_text := label if not label.is_empty() else "-"
-	if not region.is_empty():
-		segment_text += " · " + region
 	_hud.text = "segment %s   depth %.0f mm   clearance %.1f mm\nW/S insert-retract  A/D steer  Q/E torque  R reset+export  Tab view" % [
-		segment_text, depth, clearance,
+		label if not label.is_empty() else "-", depth, clearance,
 	]
-	if label == "ENTRY" and depth >= 100.0 and depth < 132.0:
-		_hud.text += "\nVocal cords ahead — align the tip with the glottic opening."
 	if _track_verdict == "3dof_suspected":
 		_hud.text += "\n3-DoF TRACKING: rebuild Monado with the Lighthouse driver"
 
@@ -385,21 +352,6 @@ func _update_scope_visuals() -> void:
 	if _preview_light != null:
 		_preview_light.visible = not _scope_view and _xr_camera == null
 	var show_visual := _xr_camera != null or not _scope_view
-	# The external head is preview-only: inside the scope view the sculpted
-	# oral lining is the cavity wall, and the outer skin must not poke into it.
-	if _head_anatomy != null:
-		_head_anatomy.visible = show_visual
-	# Once the tip has passed the vocal cords in endoscopic view, hide the
-	# laryngeal fold/arytenoid mounds: a slightly off-centre tip would otherwise
-	# clip through a fold band and show a huge close-up wedge inside TRACH.
-	if _oral_anatomy != null and scope != null:
-		var passed_larynx := _scope_view and scope.get_insertion_depth_mm() >= 130.0
-		for oral_name in ["VestibularFoldRight", "VestibularFoldLeft",
-				"VocalFoldRight", "VocalFoldLeft", "ArytenoidRight",
-				"ArytenoidLeft", "CorniculateRight", "CorniculateLeft"]:
-			var oral_node := _oral_anatomy.get_node_or_null(oral_name)
-			if oral_node != null:
-				oral_node.visible = not passed_larynx
 	_scope_lines.visible = show_visual
 	_tip_marker.visible = show_visual
 	if not show_visual:
@@ -482,18 +434,6 @@ func _scope_light_energy(clearance_mm: float) -> float:
 	var lamp_to_wall := maxf(clearance_mm, 0.0) + TIP_RADIUS_MM
 	var ratio := lamp_to_wall / CENTER_DISTANCE_MM
 	return CENTER_ENERGY * ratio * ratio
-
-
-## Stage name for the oral entry (incisors to vocal cords). Depth is measured
-## from the incisors, as everywhere else in the simulator.
-func _entry_stage(depth_mm: float) -> String:
-	if depth_mm < 45.0:
-		return "oral cavity"
-	if depth_mm < 95.0:
-		return "oropharynx"
-	if depth_mm < 120.0:
-		return "larynx / epiglottis"
-	return "larynx / vocal cords"
 
 
 func _scope_up(forward: Vector3) -> Vector3:

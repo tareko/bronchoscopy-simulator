@@ -124,21 +124,7 @@ OpenXR panel if you upgrade.
   posterior membranous wall; it layers smooth organic mottling and fine
   branching-vessel colour. Wetness comes from roughness/specular response to the
   tip light — the shader has no emission/self-illumination. Close-range specular
-  is suppressed within ~10 mm of the lens to avoid blown-out ovals. The oral
-  teaching nodes (teeth, tongue, palate, epiglottis, vocal folds) use a separate
-  `oral_tissue.gdshader` with micro-bump, papilla colour, vessel networks and a
-  close-lens albedo/roughness/specular rolloff so they stay readable under the
-  same tip light instead of clipping to white; teeth use `enamel.gdshader`
-  (ivory/stain/striations, wet gloss, close-lens rolloff). The shared airway
-  mucosa adds warped fine vessels, glandular pores, mucus streaks and micro-
-  bump while keeping the cartilage rings dominant, plus close-lens albedo/
-  roughness/specular rolloff so a tight laryngeal bend does not blow out.
-  The external head/neck uses `head_skin.gdshader` (warm mottling, pores,
-  stubble) and `head_hair.gdshader` (anisotropic strand streaks); its open
-  mouth (subtracted CSG cavity) meets the sculpted oral lining and the neck
-  channel surrounds the trachea. The head is hidden in endoscopic view; the
-  laryngeal folds/arytenoids are hidden there once the tip passes depth 130.
-  No emission anywhere.
+  is suppressed within ~10 mm of the lens to avoid blown-out ovals.
 
 ## Performance budget (AMD Radeon 890M, 90 Hz)
 
@@ -156,8 +142,7 @@ OpenXR panel if you upgrade.
 The airway wall is a single `ArrayMesh`: a CSG union of the capsule solids
 (≈35k triangles, ≈105k unindexed vertices on the generic tree), baked once at
 load in ~3.4 s on the 890M with analytic normals. Draw calls stay near one.
-The 3-octave mucosa noise/vessel/ring + micro-bump shader, sculpted oral meshes
-and the CSG external head measured ~284 fps at 1080p on the
+The 3-octave mucosa noise/vessel/ring shader measured ~308 fps at 1080p on the
 890M in the desktop scene, still well above 90 Hz; stereo VR doubles pixels, so
 profile before adding more layers. Everything expensive (fluid, blood, mucus)
 must be a shader or a small fixed pool of particles.
