@@ -4,7 +4,7 @@ render_mode blend_mix, cull_disabled, depth_draw_opaque, specular_schlick_ggx;
 // Tooth enamel lit only by the scope tip light: ivory with subtle warm stain
 // near the gum line and fine vertical striations, a wet glossy film, and a
 // close-lens exposure rolloff. No emission.
-uniform vec3 enamel_colour : source_color = vec3(0.64, 0.58, 0.46);
+uniform vec3 enamel_colour : source_color = vec3(0.58, 0.52, 0.41);
 uniform vec3 stain_colour : source_color = vec3(0.48, 0.38, 0.26);
 uniform float roughness_base = 0.38;
 uniform float specular_amount = 0.72;
@@ -39,7 +39,7 @@ void fragment() {
 	colour = mix(colour, stain_colour, gum_stain);
 
 	float lens_prox = 1.0 - smoothstep(0.003, 0.018, length(VERTEX));
-	ALBEDO = colour * mix(1.0, 0.28, lens_prox);
+	ALBEDO = colour * mix(1.0, 0.20, lens_prox);
 	ROUGHNESS = mix(roughness_base - 0.04, roughness_base + 0.08, fine);
 	ROUGHNESS = mix(ROUGHNESS, 0.72, lens_prox * 0.65);
 	SPECULAR = specular_amount * mix(1.0, 0.22, lens_prox);

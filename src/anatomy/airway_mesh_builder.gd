@@ -236,6 +236,7 @@ static func _interior_facing_mesh(tree: AirwayTree, baked: ArrayMesh,
 		out_uv2.resize(src_indices.size())
 		var out_tangents := PackedFloat32Array()
 		out_tangents.resize(src_indices.size() * 4)
+		var out_count := 0
 		for t in src_indices.size() / 3:
 			var i0 := src_indices[t * 3]
 			var i1 := src_indices[t * 3 + 1]
@@ -288,7 +289,7 @@ static func _interior_facing_mesh(tree: AirwayTree, baked: ArrayMesh,
 			var c2 := _ring_coords(seg_a[owner], axis, length, ant, v2)
 
 			# Reverse winding for the interior camera: v0, v2, v1.
-			var base := t * 3
+			var base := out_count * 3
 			out_verts[base] = v0
 			out_normals[base] = n0
 			out_uv[base] = Vector2(c0.x, ring_w)
@@ -307,6 +308,14 @@ static func _interior_facing_mesh(tree: AirwayTree, baked: ArrayMesh,
 				out_tangents[tb + 1] = axis.y
 				out_tangents[tb + 2] = axis.z
 				out_tangents[tb + 3] = 1.0
+			out_count += 1
+
+		# Compact away unused slots when ENTRY wall triangles were trimmed.
+		out_verts.resize(out_count * 3)
+		out_normals.resize(out_count * 3)
+		out_uv.resize(out_count * 3)
+		out_uv2.resize(out_count * 3)
+		out_tangents.resize(out_count * 12)
 
 		var out_arrays := []
 		out_arrays.resize(Mesh.ARRAY_MAX)

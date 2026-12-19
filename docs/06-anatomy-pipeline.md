@@ -73,8 +73,16 @@ true vocal folds) with a 6 mm glottic opening; these do not alter collision.
 The oral nodes are parametric sculpted meshes (dental arches and shaped crowns,
 gingiva, lofted tongue with median sulcus/papillae, vaulted palate with rugae,
 teardrop uvula, curved leaf epiglottis, curved tapered fold ribbons,
-arytenoid/corniculate mounds) with an enamel shader and a vascular-wet mucosa
-shader (no emission). Validation rejects non-mm units, duplicate labels, missing
+arytenoid/corniculate mounds, lips and an inner cavity liner) with an enamel
+shader and a vascular-wet mucosa shader (no emission). `ENTRY` is tilted from
+the incisors back/down to the unchanged vocal-cord point (depth 130), so all
+distal depths/geometry stay put; the full CSG union keeps the glottis open and
+the liner (just inside the ENTRY collision radius) hides the old tube wall.
+`src/anatomy/head_anatomy.gd` adds the external head/neck: CSG-sculpted cranium,
+face, jaw, chin, nose, ears and neck with mouth/larynx/neck channels subtracted,
+plus eyes, lids, brows, nostrils, hair cap and skin/hair shaders. The head is
+preview-only (hidden in endoscopic view) and attaches at the neck/trachea.
+Validation rejects non-mm units, duplicate labels, missing
 geometry, multiple roots and parent cycles; the generator additionally asserts
 that every scored segment is enterable with the default 4.9 mm scope.
 

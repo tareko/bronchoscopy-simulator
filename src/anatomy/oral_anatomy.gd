@@ -45,6 +45,21 @@ static func build() -> Node3D:
 	var arytenoid_mat := _oral_material(Color(0.58, 0.32, 0.29),
 		Color(0.38, 0.15, 0.15), Color(0.42, 0.11, 0.12), 0.38, 0.40, 0.0,
 		Color(0.72, 0.44, 0.40))
+	var lining_mat := _oral_material(Color(0.56, 0.29, 0.27),
+		Color(0.33, 0.11, 0.13), Color(0.40, 0.09, 0.10), 0.40, 0.40, 0.04,
+		Color(0.66, 0.40, 0.36))
+	var lip_mat := _oral_material(Color(0.58, 0.29, 0.26),
+		Color(0.38, 0.14, 0.14), Color(0.42, 0.09, 0.10), 0.40, 0.40, 0.0,
+		Color(0.66, 0.40, 0.36))
+
+	# Vermilion lip ring around the mouth aperture (external face landmark;
+	# sits just outside the incisors and meets the internal lining).
+	_add_mesh(root, "Lips", _lips_mesh(), lip_mat)
+
+	# Sculpted mouth/pharynx/larynx lining replaces the old straight ENTRY
+	# tube wall. It opens at the lips and narrows to the glottis, joining the
+	# tracheal wall at the vocal cords (the visual ENTRY wall is excluded).
+	_add_mesh(root, "OralLining", _lining_mesh(), lining_mat)
 
 	# U-shaped upper (-X, screen top) and lower (+X) dental arches. The base of
 	# each tooth sits on the arch curve at depth 12 mm; the crown points toward
@@ -137,6 +152,145 @@ static func build() -> Node3D:
 		cor.scale = Vector3(0.55, 0.5, 0.7)
 
 	return root
+
+
+## Transform from the anatomical oral frame (local x = lateral, local -Y =
+## depth along ENTRY, local z = transverse/anterior) into the tilted tree
+## frame. The local origin is the incisors; depth 130 lands on the vocal cords.
+static func entry_transform(tree: AirwayTree) -> Transform3D:
+	var start := tree.start_of("ENTRY")
+	var into := tree.direction_of("ENTRY").normalized()
+	var x_axis := Vector3.RIGHT
+	x_axis = (x_axis - into * x_axis.dot(into)).normalized()
+	var y_axis := -into
+	var z_axis := x_axis.cross(y_axis).normalized()
+	y_axis = z_axis.cross(x_axis).normalized()
+	return Transform3D(Basis(x_axis, y_axis, z_axis), start)
+
+
+static func _lips_mesh() -> ArrayMesh:
+	var around := 28
+	var sides := 12
+	var verts := PackedVector3Array()
+	var uvs := PackedVector2Array()
+	var indices := PackedInt32Array()
+	for i in around:
+		var a := TAU * float(i) / float(around)
+		var cx := 10.8 * cos(a)
+		var cz := 13.2 * sin(a)
+		var center := Vector3(cx, 4.2, cz)
+		var radial := Vector3(cos(a), 0.0, sin(a)).normalized()
+		# Lips are thicker at the centre and slightly everted at the opening.
+		var lip_w := 1.8 + 0.5 * absf(sin(a))
+		var lip_t := 2.3 + 0.4 * absf(cos(a))
+		for j in sides:
+			var ang := TAU * float(j) / float(sides)
+			var off := radial * cos(ang) * lip_w + Vector3.UP * sin(ang) * lip_t
+			verts.append(center + off)
+			uvs.append(Vector2(float(i) / float(around), float(j) / float(sides)))
+	for i in around:
+		var inx := (i + 1) % around
+		for j in sides:
+			var jn := (j + 1) % sides
+			var a := i * sides + j
+			var b := inx * sides + j
+			var c := i * sides + jn
+			var d := inx * sides + jn
+			indices.append(a); indices.append(b); indices.append(c)
+			indices.append(b); indices.append(d); indices.append(c)
+	return _finish_mesh(verts, uvs, indices, Vector3.ZERO, true)
+
+
+static func _lining_mesh() -> ArrayMesh:
+	# An organic inner wall placed just inside the collision tube radius at each
+	# depth (base radius = 0.93 * collision radius, folds stay below 0.995 R).
+	# Because it is closer to the lens than the CSG ENTRY tube, it hides that
+	# tube completely; the full CSG still keeps the glottis open into TRACH.
+	var rows := 30
+	var cols := 36
+	var verts := PackedVector3Array()
+	var uvs := PackedVector2Array()
+	var indices := PackedInt32Array()
+	for r in rows:
+		var t := float(r) / float(rows - 1)
+		# Stop before the larynx: the last 18 mm use the open CSG wall and the
+		# folds, avoiding a jagged close-range end rim around the glottis.
+		var depth := -2.0 + 114.0 * t
+		var tube_radius := lerpf(10.0, 8.5, clampf(depth / 130.0, 0.0, 1.0))
+		var base_radius := tube_radius * 0.88
+		for c in cols:
+			var ang := TAU * float(c) / float(cols)
+			var fold := 1.0 + 0.045 * sin(ang * 5.0 + depth * 0.10)
+			fold += 0.025 * sin(ang * 9.0 - depth * 0.17)
+			# Slight asymmetric bulge gives cheek/posterior-wall character
+			# while staying inside the circular collision radius.
+			fold += 0.020 * sin(ang * 3.0 + depth * 0.06)
+			var x := base_radius * cos(ang) * fold
+			var z := base_radius * sin(ang) * fold
+			verts.append(Vector3(x, -depth, z))
+			uvs.append(Vector2(float(c) / float(cols), t))
+	for r in rows - 1:
+		for c in cols:
+			var cn := (c + 1) % cols
+			var a := r * cols + c
+			var b := r * cols + cn
+			var d := (r + 1) * cols + c
+			var e := (r + 1) * cols + cn
+			# Consistent winding for every quad; alternating diagonals would flip
+			# half the triangles and leave a checkerboard of unlit patches.
+			indices.append(a); indices.append(d); indices.append(b)
+			indices.append(b); indices.append(d); indices.append(e)
+
+	# Smooth normals and orient them toward the cavity axis, then reverse the
+	# final triangle winding for Godot's front faces (same convention as
+	# _finish_mesh so the scope-tip light shades the liner correctly).
+	var normals := PackedVector3Array()
+	normals.resize(verts.size())
+	for i in range(0, indices.size(), 3):
+		var i0 := indices[i]
+		var i1 := indices[i + 1]
+		var i2 := indices[i + 2]
+		var n := (verts[i1] - verts[i0]).cross(verts[i2] - verts[i0])
+		normals[i0] += n
+		normals[i1] += n
+		normals[i2] += n
+	for i in normals.size():
+		if normals[i].length_squared() > 0.0001:
+			normals[i] = normals[i].normalized()
+	var inward_score := 0.0
+	for i in range(0, indices.size(), 3):
+		var v0 := verts[indices[i]]
+		var v1 := verts[indices[i + 1]]
+		var v2 := verts[indices[i + 2]]
+		var fn := (v1 - v0).cross(v2 - v0)
+		var centroid := (v0 + v1 + v2) / 3.0
+		var axis_point := Vector3(0.0, centroid.y, 0.0)
+		inward_score += fn.dot(axis_point - centroid)
+	if inward_score < 0.0:
+		var flipped := PackedInt32Array()
+		flipped.resize(indices.size())
+		for i in range(0, indices.size(), 3):
+			flipped[i] = indices[i]
+			flipped[i + 1] = indices[i + 2]
+			flipped[i + 2] = indices[i + 1]
+		for i in normals.size():
+			normals[i] = -normals[i]
+		indices = flipped
+	var front := PackedInt32Array()
+	front.resize(indices.size())
+	for i in range(0, indices.size(), 3):
+		front[i] = indices[i]
+		front[i + 1] = indices[i + 2]
+		front[i + 2] = indices[i + 1]
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_NORMAL] = normals
+	arrays[Mesh.ARRAY_TEX_UV] = uvs
+	arrays[Mesh.ARRAY_INDEX] = front
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return mesh
 
 
 static func _enamel_material() -> ShaderMaterial:

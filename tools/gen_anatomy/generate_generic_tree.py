@@ -106,6 +106,16 @@ def lateral_basis(direction: Vec3) -> tuple[Vec3, Vec3]:
 # which is the number clinicians actually use.
 
 ENTRY_LENGTH = 130.0
+# The oral route runs from the incisors back-to-posterior and downward to the
+# vocal cords. The old vertical tube ignored that bend. Keep the vocal-cord
+# point at depth 130 exactly (so every distal depth and the trachea stay put),
+# and tilt only the ENTRY segment; TRACH then bends back to straight downward.
+ENTRY_TILT_DEG = 42.0
+ENTRY_END = (0.0, -130.0, 0.0)
+ENTRY_DIR = v_rotate((0.0, -1.0, 0.0), (1.0, 0.0, 0.0), ENTRY_TILT_DEG)
+ENTRY_START = (ENTRY_END[0] - ENTRY_DIR[0] * ENTRY_LENGTH,
+               ENTRY_END[1] - ENTRY_DIR[1] * ENTRY_LENGTH,
+               ENTRY_END[2] - ENTRY_DIR[2] * ENTRY_LENGTH)
 
 
 @dataclass
@@ -148,6 +158,8 @@ TREE = Branch(
             diam=17.0,
             level="conducting",
             scored=False,
+            bend=ENTRY_TILT_DEG,
+            twist=90.0,
             children=[
                 # ---------------- Right lung ----------------
                 Branch(
@@ -433,7 +445,7 @@ def walk(branch: Branch, parent_pos: Vec3, parent_dir: Vec3, depth: float,
 def build(seed: int = 20260) -> dict:
     rng = random.Random(seed)
     nodes: list[dict] = []
-    walk(TREE, (0.0, 0.0, 0.0), (0.0, -1.0, 0.0), 0.0, None, rng, nodes, [])
+    walk(TREE, ENTRY_START, ENTRY_DIR, 0.0, None, rng, nodes, [])
 
     by_id = {n["id"]: n for n in nodes}
     for n in nodes:
@@ -444,7 +456,7 @@ def build(seed: int = 20260) -> dict:
         "name": "generic_adult",
         "display_name": "Generic adult airway",
         "units": "mm",
-        "axis_convention": "+X subject left, +Y superior, +Z anterior; scope enters at incisors (origin)",
+        "axis_convention": "+X subject left, +Y superior, +Z anterior; scope enters at tilted incisors in the mouth",
         "generator": "tools/gen_anatomy/generate_generic_tree.py",
         "seed": seed,
         "provenance": {

@@ -159,7 +159,8 @@ func _test_scope_insert_and_withdraw() -> void:
 	var scope = _new_scope(tree)
 
 	scope.reset()
-	_check(scope.get_tip().distance_to(Vector3.ZERO) < 0.01, "tip should start at the incisors")
+	_check(scope.get_tip().distance_to(tree.start_of("ENTRY")) < 0.01,
+		"tip should start at the tilted incisors position")
 
 	# Push down the trachea, keeping the lever neutral.
 	for i in 120:
@@ -661,7 +662,8 @@ func _test_endoscopic_visual_setup() -> void:
 	if main_node._oral_anatomy != null:
 		for node_name in ["Tongue", "Palate", "Uvula", "Epiglottis",
 				"VestibularFoldRight", "VestibularFoldLeft",
-				"VocalFoldRight", "VocalFoldLeft", "UpperTooth0", "LowerTooth0"]:
+				"VocalFoldRight", "VocalFoldLeft", "UpperTooth0", "LowerTooth0",
+				"Lips", "OralLining"]:
 			_check(main_node._oral_anatomy.get_node_or_null(node_name) != null,
 				"oral anatomy should include %s" % node_name)
 		# The oral anatomy must be sculpted parametric geometry, not primitive
@@ -702,6 +704,24 @@ func _test_endoscopic_visual_setup() -> void:
 				"teeth should be shaped crown meshes, got %d vertices" % tooth_verts.size())
 		_check(OralAnatomyScript.GLOTTIC_OPENING_MM > 4.9 + 0.2,
 			"glottic opening %.2f mm should pass the 4.9 mm scope" % OralAnatomyScript.GLOTTIC_OPENING_MM)
+
+		# A real head with a face/hair/lips and a neck attached to the tilted
+		# oral route; depth 130 still maps exactly onto the vocal-cord point.
+		_check(tree.start_of("ENTRY").z > 50.0 and tree.start_of("ENTRY").y < -20.0,
+			"the mouth should sit in front of and below the eyes on the head")
+		_check(tree.end_of("ENTRY").distance_to(Vector3(0.0, -130.0, 0.0)) < 0.01,
+			"the tilted oral route must still end at the vocal-cord point")
+		var frame := OralAnatomyScript.entry_transform(tree)
+		_check(frame.origin.distance_to(tree.start_of("ENTRY")) < 0.01,
+			"oral frame origin should be the incisors/mouth")
+		_check((frame * Vector3(0.0, -130.0, 0.0)).distance_to(tree.end_of("ENTRY")) < 0.01,
+			"oral frame depth 130 should land on the vocal-cord point")
+		_check(main_node._head_anatomy != null,
+			"the scene should include an external head/neck attached to the airway")
+		if main_node._head_anatomy != null:
+			for head_name in ["HeadSkin", "Hair", "EyeRight", "EyebrowRight0"]:
+				_check(main_node._head_anatomy.get_node_or_null(head_name) != null,
+					"head anatomy should include %s" % head_name)
 	_check(main_node._entry_stage(20.0) == "oral cavity",
 		"early ENTRY should read as the oral cavity")
 	_check(main_node._entry_stage(70.0) == "oropharynx",
@@ -766,7 +786,9 @@ func _test_endoscopic_visual_setup() -> void:
 		"the endoscopic camera up must stay perpendicular to the heading")
 	main_node.free()
 
-	# A and D are opposite signs of the same lever request.
+	# A and D are opposite signs of the same lever request. Measure the deflection
+	# relative to a straight (no-lever) run: the tilted entry turns the bending
+	# plane, so the old absolute Z-sign test no longer describes "opposite".
 	var neg = EndoscopeScript.new()
 	neg.tree = tree
 	neg.reset()
@@ -779,11 +801,27 @@ func _test_endoscopic_visual_setup() -> void:
 	pos.reset()
 	for i in 170:
 		pos.advance(1.0, 0.0, 0.0, 1.0 / 90.0)
+	# Equal-insertion baseline (same 15 advance calls, neutral lever).
+	var straight = EndoscopeScript.new()
+	straight.tree = tree
+	straight.reset()
+	for i in 170:
+		straight.advance(1.0, 0.0, 0.0, 1.0 / 90.0)
+	for i in 15:
+		straight.advance(0.5, 0.0, 0.0, 1.0 / 90.0)
+	var base_tip: Vector3 = straight.get_tip()
+	var base_dir: Vector3 = straight.get_tip_direction()
 	for i in 15:
 		pos.advance(0.5, 1.0, 0.0, 1.0 / 90.0)
-	_check(neg.get_tip().z * pos.get_tip().z < 0.0,
+	var neg_disp := neg.get_tip() - base_tip
+	var pos_disp := pos.get_tip() - base_tip
+	_check(neg_disp.length() > 0.2 and pos_disp.length() > 0.2,
+		"both lever signs should actually deflect the tip")
+	_check(neg_disp.dot(pos_disp) < 0.0,
 		"opposite lever signs must move the tip to opposite sides")
-	_check(neg.get_tip_direction().z * pos.get_tip_direction().z < 0.0,
+	var neg_turn := neg.get_tip_direction() - base_dir
+	var pos_turn := pos.get_tip_direction() - base_dir
+	_check(neg_turn.dot(pos_turn) < 0.0,
 		"opposite lever signs must point the tip in opposite directions")
 	var input_main = MainScript.new()
 	input_main._register_desktop_actions()
@@ -879,8 +917,10 @@ func _test_schema_contract_and_validation() -> void:
 	var minimal_scope = EndoscopeScript.new()
 	minimal_scope.tree = minimal
 	minimal_scope.reset()
-	_check(minimal_scope.tip_dir.distance_to(Vector3.DOWN) < 0.01,
-		"entry heading should derive from geometry when direction is absent")
+	_check(minimal_scope.tip_dir.distance_to(minimal.direction_of("ENTRY")) < 0.01,
+		"entry heading should derive from the tilted geometry when direction is absent")
+	_check(minimal_scope.tip_dir.z < -0.5,
+		"the tilted oral entry should head posteriorly/down toward the vocal cords")
 
 	var bad_units := _unit_tree()
 	bad_units["units"] = "cm"

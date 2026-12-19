@@ -140,9 +140,13 @@ void fragment() {
 	wet_mask = clamp(wet_mask + mucus * 0.30, 0.0, 1.0);
 	// The lens can sit ~2.5 mm from a wall. Suppress broad close-range specular
 	// glare there; real close-up glints remain small.
-	float near_wall = 1.0 - smoothstep(0.004, 0.010, length(VERTEX));
-	ALBEDO = colour;
+	float near_wall = 1.0 - smoothstep(0.010, 0.026, length(VERTEX));
+	// Close-lens exposure rolloff: surfaces ~8 mm from the tip can face the
+	// light head-on and would otherwise clip to a white polygon at the tight
+	// laryngeal bend. Keep them tissue-coloured, like an endoscope auto-exposure.
+	float lens_prox = 1.0 - smoothstep(0.010, 0.030, length(VERTEX));
+	ALBEDO = colour * mix(1.0, 0.08, lens_prox);
 	ROUGHNESS = mix(roughness_base + 0.10, roughness_base - 0.12, wet_mask);
-	ROUGHNESS = mix(ROUGHNESS, 0.62, near_wall * 0.85);
-	SPECULAR = specular_amount * mix(1.0, 0.25, near_wall);
+	ROUGHNESS = mix(ROUGHNESS, 0.96, near_wall * 0.85 + lens_prox * 0.45);
+	SPECULAR = specular_amount * mix(1.0, 0.01, near_wall);
 }

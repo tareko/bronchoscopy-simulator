@@ -56,7 +56,7 @@ ffmpeg -y -loglevel error -framerate "$FPS" -i "$FRAMES_PATH/frame_%05d.png" \
   -c:v libx264 -preset medium -crf 18 -movflags +faststart "$OUT"
 
 # Poster: a frame from the external path overview (25 frames into the end phase).
-poster_frame=$((INTRO + NAV + 25))
+poster_frame=$((INTRO / 2))
 if [ "$poster_frame" -ge "$TOTAL" ]; then
   poster_frame=$((TOTAL - 1))
 fi
