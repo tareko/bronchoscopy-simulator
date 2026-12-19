@@ -9,6 +9,7 @@ extends SceneTree
 
 const AirwayTreeScript := preload("res://src/anatomy/airway_tree.gd")
 const AirwayMeshBuilderScript := preload("res://src/anatomy/airway_mesh_builder.gd")
+const OralAnatomyScript := preload("res://src/anatomy/oral_anatomy.gd")
 const EndoscopeScript := preload("res://src/scope/endoscope.gd")
 const ProcedureLogScript := preload("res://src/metrics/procedure_log.gd")
 const LeverMapperScript := preload("res://src/scope/lever_mapper.gd")
@@ -651,6 +652,33 @@ func _test_endoscopic_visual_setup() -> void:
 	main_node._build_scene()
 	_check(main_node._airway_mesh.material_override is ShaderMaterial,
 		"the airway should use the shared procedural mucosa shader")
+
+	# The oral/laryngeal passage: teeth, tongue, palate, uvula, epiglottis and
+	# false/true vocal folds must exist, with the glottic opening wider than the
+	# 4.9 mm scope so a centred insertion can actually pass through.
+	_check(main_node._oral_anatomy != null,
+		"the airway scene should include the oral/laryngeal passage anatomy")
+	if main_node._oral_anatomy != null:
+		for node_name in ["Tongue", "Palate", "Uvula", "Epiglottis",
+				"VestibularFoldRight", "VestibularFoldLeft",
+				"VocalFoldRight", "VocalFoldLeft", "UpperTooth0", "LowerTooth0"]:
+			_check(main_node._oral_anatomy.get_node_or_null(node_name) != null,
+				"oral anatomy should include %s" % node_name)
+		var fold_right: Node3D = main_node._oral_anatomy.get_node_or_null("VocalFoldRight")
+		var fold_left: Node3D = main_node._oral_anatomy.get_node_or_null("VocalFoldLeft")
+		if fold_right != null and fold_left != null:
+			var opening: float = absf(fold_right.position.z - fold_left.position.z) \
+				- 2.0 * fold_right.scale.z
+			_check(opening > 4.9 + 0.2,
+				"glottic opening %.2f mm should pass the 4.9 mm scope" % opening)
+	_check(main_node._entry_stage(20.0) == "oral cavity",
+		"early ENTRY should read as the oral cavity")
+	_check(main_node._entry_stage(70.0) == "oropharynx",
+		"mid ENTRY should read as the oropharynx")
+	_check(main_node._entry_stage(110.0).begins_with("larynx"),
+		"late ENTRY should read as the larynx")
+	_check(main_node._entry_stage(128.0).contains("vocal"),
+		"the final ENTRY stage should name the vocal cords")
 	_check(main_node._scope_camera.get_node_or_null("ScopeLight") is SpotLight3D,
 		"the scope camera should carry a tip spot light")
 	if main_node._scope_camera.get_node_or_null("ScopeLight") != null:

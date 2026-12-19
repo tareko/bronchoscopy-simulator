@@ -66,7 +66,10 @@ distal radius is derived from the widest child's mouth radius, or by an 8 % tape
 for a terminal branch. The procedural mesh and the collision model both call
 `AirwayTree.radius_at()`; the renderer unions the same capsule solids with Godot
 CSG and derives analytic normals from them, so the visible wall and the collision
-wall agree along each segment and at every junction. Validation rejects non-mm units, duplicate labels, missing
+wall agree along each segment and at every junction. For the oral entry, the
+capsule `ENTRY` is unchanged, while `src/anatomy/oral_anatomy.gd` adds separate
+visual teaching nodes (teeth, tongue, palate, uvula, epiglottis, vestibular and
+true vocal folds) with a 6 mm glottic opening; these do not alter collision. Validation rejects non-mm units, duplicate labels, missing
 geometry, multiple roots and parent cycles; the generator additionally asserts
 that every scored segment is enterable with the default 4.9 mm scope.
 

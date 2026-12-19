@@ -1,5 +1,7 @@
 extends Node3D
 
+const OralAnatomyScript := preload("res://src/anatomy/oral_anatomy.gd")
+
 ## Desktop entry point and VR bootstrap.
 ##
 ## Runs headless-friendly: with no headset the scene is driven from the
@@ -29,6 +31,7 @@ var scope: Endoscope
 var log: ProcedureLog
 
 var _airway_mesh: MeshInstance3D
+var _oral_anatomy: Node3D
 var _scope_lines: MeshInstance3D
 var _tip_marker: MeshInstance3D
 var _camera: Camera3D
@@ -127,6 +130,14 @@ func _build_scene() -> void:
 	_airway_mesh.scale = Vector3.ONE * MM_TO_M
 	_airway_mesh.position = scene_offset
 	add_child(_airway_mesh)
+
+	# Teeth, tongue, palate, uvula, epiglottis and vocal folds give the oral
+	# entry a real passage stage; they are visual teaching anatomy only and do
+	# not change the capsule collision lumen.
+	_oral_anatomy = OralAnatomyScript.build()
+	_oral_anatomy.position = scene_offset
+	_oral_anatomy.scale = Vector3.ONE * MM_TO_M
+	add_child(_oral_anatomy)
 
 	# Visible scope path and tip marker for the external preview / VR view.
 	_scope_lines = MeshInstance3D.new()
@@ -339,9 +350,17 @@ func _update_visuals() -> void:
 	var label := scope.get_current_label()
 	var depth := scope.get_insertion_depth_mm()
 	var clearance := scope.get_wall_clearance_mm()
+	var region := ""
+	if label == "ENTRY":
+		region = _entry_stage(depth)
+	var segment_text := label if not label.is_empty() else "-"
+	if not region.is_empty():
+		segment_text += " · " + region
 	_hud.text = "segment %s   depth %.0f mm   clearance %.1f mm\nW/S insert-retract  A/D steer  Q/E torque  R reset+export  Tab view" % [
-		label if not label.is_empty() else "-", depth, clearance,
+		segment_text, depth, clearance,
 	]
+	if label == "ENTRY" and depth >= 100.0 and depth < 132.0:
+		_hud.text += "\nVocal cords ahead — align the tip with the glottic opening."
 	if _track_verdict == "3dof_suspected":
 		_hud.text += "\n3-DoF TRACKING: rebuild Monado with the Lighthouse driver"
 
@@ -434,6 +453,18 @@ func _scope_light_energy(clearance_mm: float) -> float:
 	var lamp_to_wall := maxf(clearance_mm, 0.0) + TIP_RADIUS_MM
 	var ratio := lamp_to_wall / CENTER_DISTANCE_MM
 	return CENTER_ENERGY * ratio * ratio
+
+
+## Stage name for the oral entry (incisors to vocal cords). Depth is measured
+## from the incisors, as everywhere else in the simulator.
+func _entry_stage(depth_mm: float) -> String:
+	if depth_mm < 45.0:
+		return "oral cavity"
+	if depth_mm < 95.0:
+		return "oropharynx"
+	if depth_mm < 120.0:
+		return "larynx / epiglottis"
+	return "larynx / vocal cords"
 
 
 func _scope_up(forward: Vector3) -> Vector3:

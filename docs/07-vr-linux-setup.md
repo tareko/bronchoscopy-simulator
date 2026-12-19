@@ -124,7 +124,10 @@ OpenXR panel if you upgrade.
   posterior membranous wall; it layers smooth organic mottling and fine
   branching-vessel colour. Wetness comes from roughness/specular response to the
   tip light — the shader has no emission/self-illumination. Close-range specular
-  is suppressed within ~10 mm of the lens to avoid blown-out ovals.
+  is suppressed within ~10 mm of the lens to avoid blown-out ovals. The oral
+  teaching nodes (teeth, tongue, palate, epiglottis, vocal folds) use a separate
+  `oral_tissue.gdshader` with a close-lens albedo/roughness/specular rolloff so
+  they stay readable under the same tip light instead of clipping to white.
 
 ## Performance budget (AMD Radeon 890M, 90 Hz)
 

@@ -30,6 +30,7 @@ var path_lines: MeshInstance3D
 var tip_marker: MeshInstance3D
 var torch: SpotLight3D
 var preview_light: OmniLight3D
+const OralAnatomyScript := preload("res://src/anatomy/oral_anatomy.gd")
 var airway: MeshInstance3D
 var skeleton: MeshInstance3D
 var _centre := Vector3.ZERO
@@ -84,6 +85,9 @@ func _build_stage() -> void:
 	airway.material_override = tissue
 	airway.scale = Vector3.ONE * MM
 	world.add_child(airway)
+	var oral: Node3D = OralAnatomyScript.build()
+	oral.scale = Vector3.ONE * MM
+	world.add_child(oral)
 	_bounds()
 
 	var skeleton_mat := StandardMaterial3D.new()
