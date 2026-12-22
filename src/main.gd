@@ -15,6 +15,7 @@ const EndoscopeScript := preload("res://src/scope/endoscope.gd")
 const ProcedureLogScript := preload("res://src/metrics/procedure_log.gd")
 const TrackingSanityScript := preload("res://src/xr/tracking_sanity.gd")
 const VRScopeInputScript := preload("res://src/xr/vr_scope_input.gd")
+const VhpAnatomyScript := preload("res://src/anatomy/vhp_anatomy.gd")
 const TREE_PATH := "res://assets/anatomy/generic_adult.json"
 const MM_TO_M := 0.001
 
@@ -29,6 +30,10 @@ var scope: Endoscope
 var log: ProcedureLog
 
 var _airway_mesh: MeshInstance3D
+var _trach_mesh: MeshInstance3D
+var _vhp_anatomy: VhpAnatomy
+var _vhp_route := PackedVector3Array()
+var _vhp_route_cum := PackedFloat32Array()
 var _scope_lines: MeshInstance3D
 var _tip_marker: MeshInstance3D
 var _camera: Camera3D
@@ -118,7 +123,13 @@ func _start_log() -> void:
 func _build_scene() -> void:
 	_airway_mesh = MeshInstance3D.new()
 	_airway_mesh.name = "Airway"
-	_airway_mesh.mesh = AirwayMeshBuilder.build(tree, AirwayMeshBuilder.default_material(), self)
+	# Full CSG union keeps the glottis physically open into TRACH. The VHP
+	# cavity covers the oral/pharyngeal/laryngeal/upper-tracheal lumen, so the
+	# ENTRY and TRACH CSG wall triangles are excluded from the main mesh; a
+	# separate TRACH mesh switches in at the 150 mm hand-off.
+	_airway_mesh.mesh = AirwayMeshBuilder.build(tree,
+		AirwayMeshBuilder.default_material(), self,
+		PackedStringArray(["ENTRY", "TRACH"]))
 	# Procedural mucosa, shared with the demo renderer: without it the inside of
 	# a wide tube reads as flat lit/unlit planes rather than a lumen.
 	var tissue := ShaderMaterial.new()
@@ -127,6 +138,25 @@ func _build_scene() -> void:
 	_airway_mesh.scale = Vector3.ONE * MM_TO_M
 	_airway_mesh.position = scene_offset
 	add_child(_airway_mesh)
+	_trach_mesh = MeshInstance3D.new()
+	_trach_mesh.name = "TracheaCSG"
+	_trach_mesh.mesh = AirwayMeshBuilder.build(tree,
+		AirwayMeshBuilder.default_material(), self,
+		PackedStringArray(["ENTRY"]), PackedStringArray(["TRACH"]))
+	_trach_mesh.material_override = tissue
+	_trach_mesh.scale = Vector3.ONE * MM_TO_M
+	_trach_mesh.position = scene_offset
+	_trach_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_trach_mesh)
+
+	# Route A anatomy: head/neck, tongue, epiglottis and vocal folds derived
+	# from the Visible Human Additional Head dataset (NLM public domain).
+	_vhp_anatomy = VhpAnatomyScript.build()
+	_vhp_anatomy.name = "VhpAnatomy"
+	_vhp_anatomy.position = scene_offset
+	_vhp_anatomy.scale = Vector3.ONE * MM_TO_M
+	add_child(_vhp_anatomy)
+	_load_vhp_route()
 
 	# Visible scope path and tip marker for the external preview / VR view.
 	_scope_lines = MeshInstance3D.new()
@@ -183,8 +213,8 @@ func _build_scene() -> void:
 	var preview_light := OmniLight3D.new()
 	preview_light.name = "PreviewLight"
 	preview_light.light_color = Color(0.95, 0.97, 1.0)
-	preview_light.light_energy = 1.2
-	preview_light.omni_range = 1.2
+	preview_light.light_energy = 0.45
+	preview_light.omni_range = 4.0
 	preview_light.omni_attenuation = 1.0
 	preview_light.shadow_enabled = false
 	_camera.add_child(preview_light)
@@ -309,6 +339,37 @@ func _physics_process(delta: float) -> void:
 	_sample_tracking(delta)
 
 
+func _load_vhp_route() -> void:
+	_vhp_route = PackedVector3Array()
+	_vhp_route_cum = PackedFloat32Array()
+	if _vhp_anatomy == null:
+		return
+	var raw: Array = _vhp_anatomy.get_manifest().get("route_points_mm", [])
+	for i in range(raw.size() - 1, -1, -1):
+		var p: Array = raw[i]
+		_vhp_route.append(Vector3(float(p[0]), float(p[1]), float(p[2])))
+	var total := 0.0
+	for i in _vhp_route.size():
+		if i > 0:
+			total += _vhp_route[i].distance_to(_vhp_route[i - 1])
+		_vhp_route_cum.append(total)
+
+
+## Sample the VHP mouth->glottis visual route at a given insertion depth.
+func _vhp_route_sample(depth_mm: float, advance_mm: float = 0.0) -> Vector3:
+	if _vhp_route.size() < 2:
+		return Vector3.ZERO
+	var total := _vhp_route_cum[_vhp_route_cum.size() - 1]
+	var s := clampf((depth_mm + advance_mm) / 130.0, 0.0, 1.0) * total
+	var idx := 0
+	while idx < _vhp_route_cum.size() - 2 and _vhp_route_cum[idx + 1] < s:
+		idx += 1
+	var a := _vhp_route_cum[idx]
+	var b := _vhp_route_cum[idx + 1]
+	var t := 0.0 if b <= a else clampf((s - a) / (b - a), 0.0, 1.0)
+	return _vhp_route[idx].lerp(_vhp_route[idx + 1], t)
+
+
 func _update_visuals() -> void:
 	if tree == null:
 		return
@@ -321,20 +382,38 @@ func _update_visuals() -> void:
 		pass
 	elif _scope_view:
 		_scope_camera.current = true
-		_scope_camera.global_position = world_tip - forward * 0.0004
-		_aim_scope(_scope_camera, world_tip + forward * 0.05, forward)
+		var depth_mm := scope.get_insertion_depth_mm()
+		if depth_mm < 130.0 and _vhp_route.size() >= 2:
+			# Follow the true curved VHP mouth -> pharynx -> larynx centreline;
+			# the collision capsule keeps its simpler straight ENTRY segment.
+			var cam_point := _vhp_route_sample(depth_mm)
+			var ahead := _vhp_route_sample(depth_mm, 2.0)
+			var cam_forward := (ahead - cam_point).normalized()
+			if cam_forward.length_squared() < 0.25:
+				cam_forward = forward
+			var world_cam := scene_offset + cam_point * MM_TO_M
+			_scope_camera.global_position = world_cam - cam_forward * 0.0004
+			_aim_scope(_scope_camera, scene_offset + (cam_point + cam_forward * 50.0) * MM_TO_M, cam_forward)
+		else:
+			_scope_camera.global_position = world_tip - forward * 0.0004
+			_aim_scope(_scope_camera, world_tip + forward * 0.05, forward)
 	else:
 		_camera.current = true
-		# A 3/4 external view: backing straight up the airway axis foreshortens
-		# the whole tree into a tiny top-down cluster. Add a lateral offset so
-		# the branches and the scope path are legible.
-		var back := -forward * 0.14 + Vector3(0.14, 0.04, 0.14)
-		_camera.global_position = world_tip + back
-		_aim(_camera, world_tip + forward * 0.05, forward)
+		# Fixed 3/4 teaching view framing the whole head → neck → trachea →
+		# bronchi model. Following the tip at the mouth cropped the head off.
+		var focus := scene_offset + Vector3(0.0, -0.12, 0.0)
+		_camera.global_position = focus + Vector3(0.32, 0.14, 0.36)
+		_camera.look_at(focus, Vector3.UP)
 
 	_update_scope_visuals()
 	if _scope_torch != null:
-		_scope_torch.light_energy = _scope_light_energy(scope.get_wall_clearance_mm())
+		var torch_energy := _scope_light_energy(scope.get_wall_clearance_mm())
+		# The visual camera follows the VHP cavity centreline (which can run a few
+		# mm from a wall even while the capsule clearance is larger); dim the
+		# torch in the oral phase to keep close mucosa tissue-coloured.
+		if scope.get_insertion_depth_mm() < 130.0:
+			torch_energy *= 0.15
+		_scope_torch.light_energy = torch_energy
 
 	var label := scope.get_current_label()
 	var depth := scope.get_insertion_depth_mm()
@@ -352,6 +431,14 @@ func _update_scope_visuals() -> void:
 	if _preview_light != null:
 		_preview_light.visible = not _scope_view and _xr_camera == null
 	var show_visual := _xr_camera != null or not _scope_view
+	var in_scope := _scope_view and _xr_camera == null
+	var depth_now := scope.get_insertion_depth_mm() if scope != null else 0.0
+	if _vhp_anatomy != null and scope != null:
+		_vhp_anatomy.set_scope_state(in_scope, depth_now)
+	if _trach_mesh != null:
+		_trach_mesh.visible = show_visual or (in_scope and depth_now >= 130.0)
+	if _airway_mesh != null:
+		_airway_mesh.visible = show_visual or (in_scope and depth_now >= 130.0)
 	_scope_lines.visible = show_visual
 	_tip_marker.visible = show_visual
 	if not show_visual:

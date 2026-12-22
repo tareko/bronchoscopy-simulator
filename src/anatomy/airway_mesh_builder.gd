@@ -23,7 +23,8 @@ const OWNER_GRID_CELL_MM := 16.0
 
 
 static func build(tree: AirwayTree, material: Material = null,
-		host: Node = null) -> ArrayMesh:
+		host: Node = null, exclude_labels: PackedStringArray = PackedStringArray(),
+		include_labels: PackedStringArray = PackedStringArray()) -> ArrayMesh:
 	var scene := Engine.get_main_loop() as SceneTree
 	var host_node: Node = host if host != null and host.is_inside_tree() else null
 	if host_node == null and scene != null:
@@ -81,7 +82,7 @@ static func build(tree: AirwayTree, material: Material = null,
 	if baked == null:
 		push_error("AirwayMeshBuilder: CSG union produced no mesh")
 		return ArrayMesh.new()
-	return _interior_facing_mesh(tree, baked, material)
+	return _interior_facing_mesh(tree, baked, material, exclude_labels, include_labels)
 
 
 ## One closed, indexed frustum solid with outward normals in tree millimetres.
@@ -141,7 +142,8 @@ static func _closed_frustum_mesh(a: Vector3, b: Vector3,
 ## smoothly shaded and leaves real carinal creases sharp, without the per-vertex
 ## capsule-switching streaks.
 static func _interior_facing_mesh(tree: AirwayTree, baked: ArrayMesh,
-		material: Material) -> ArrayMesh:
+		material: Material, exclude_labels: PackedStringArray = PackedStringArray(),
+		include_labels: PackedStringArray = PackedStringArray()) -> ArrayMesh:
 	var seg_a := PackedVector3Array()
 	var seg_ab := PackedVector3Array()
 	var seg_len2 := PackedFloat32Array()
@@ -154,6 +156,7 @@ static func _interior_facing_mesh(tree: AirwayTree, baked: ArrayMesh,
 	var seg_ant := PackedVector3Array()
 	var seg_ring_w := PackedFloat32Array()
 	var seg_ring_s := PackedFloat32Array()
+	var seg_label := PackedStringArray()
 	for node in tree.nodes:
 		var label := str(node.get("label", ""))
 		if not tree.has_label(label):
@@ -189,6 +192,7 @@ static func _interior_facing_mesh(tree: AirwayTree, baked: ArrayMesh,
 		seg_ant.append(ant)
 		seg_ring_w.append(ring_params.x)
 		seg_ring_s.append(ring_params.y)
+		seg_label.append(label)
 
 	# Spatial grid of segment indices; a triangle centroid only has to test the
 	# few capsules whose bounding boxes overlap its cell.
@@ -236,6 +240,7 @@ static func _interior_facing_mesh(tree: AirwayTree, baked: ArrayMesh,
 		out_uv2.resize(src_indices.size())
 		var out_tangents := PackedFloat32Array()
 		out_tangents.resize(src_indices.size() * 4)
+		var accepted := PackedInt32Array()
 		for t in src_indices.size() / 3:
 			var i0 := src_indices[t * 3]
 			var i1 := src_indices[t * 3 + 1]
@@ -271,6 +276,10 @@ static func _interior_facing_mesh(tree: AirwayTree, baked: ArrayMesh,
 					best = sdf
 					owner = k
 
+			if exclude_labels.has(seg_label[owner]):
+				continue
+			if not include_labels.is_empty() and not include_labels.has(seg_label[owner]):
+				continue
 			var n0 := _capsule_inward_normal(seg_a[owner], seg_ab[owner],
 				seg_len2[owner], seg_r0[owner], seg_r1[owner], v0)
 			var n1 := _capsule_inward_normal(seg_a[owner], seg_ab[owner],
@@ -307,7 +316,33 @@ static func _interior_facing_mesh(tree: AirwayTree, baked: ArrayMesh,
 				out_tangents[tb + 1] = axis.y
 				out_tangents[tb + 2] = axis.z
 				out_tangents[tb + 3] = 1.0
+			accepted.append(t)
 
+		# Compact accepted triangles; skipped ENTRY wall triangles would
+		# otherwise leave degenerate zero-area tris at the origin.
+		if accepted.size() < src_indices.size() / 3:
+			var cv := PackedVector3Array()
+			var cn := PackedVector3Array()
+			var cuv := PackedVector2Array()
+			var cuv2 := PackedVector2Array()
+			var ct := PackedFloat32Array()
+			for t in accepted:
+				var base := t * 3
+				for corner in 3:
+					cv.append(out_verts[base + corner])
+					cn.append(out_normals[base + corner])
+					cuv.append(out_uv[base + corner])
+					cuv2.append(out_uv2[base + corner])
+					var tb := (base + corner) * 4
+					for comp in 4:
+						ct.append(out_tangents[tb + comp])
+			out_verts = cv
+			out_normals = cn
+			out_uv = cuv
+			out_uv2 = cuv2
+			out_tangents = ct
+		if out_verts.is_empty():
+			continue
 		var out_arrays := []
 		out_arrays.resize(Mesh.ARRAY_MAX)
 		out_arrays[Mesh.ARRAY_VERTEX] = out_verts

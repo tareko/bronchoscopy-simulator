@@ -3,7 +3,7 @@
  "name": "generic_adult",
  "display_name": "Generic adult airway",
  "units": "mm",
- "axis_convention": "+X subject left, +Y superior, +Z anterior; scope enters at incisors (origin)",
+ "axis_convention": "+X subject left, +Y superior, +Z anterior; scope enters at the tilted incisors/mouth and reaches the vocal-cord point at depth 130",
  "generator": "tools/gen_anatomy/generate_generic_tree.py",
  "seed": 20260,
  "provenance": {
@@ -19,8 +19,8 @@
    "parent": null,
    "start_mm": [
     0.0,
-    0.0,
-    0.0
+    -33.39,
+    86.99
    ],
    "position_mm": [
     0.0,
@@ -29,8 +29,8 @@
    ],
    "direction": [
     0.0,
-    -1.0,
-    0.0
+    -0.7431,
+    -0.6691
    ],
    "length_mm": 130.0,
    "radius_mm": 10.0,

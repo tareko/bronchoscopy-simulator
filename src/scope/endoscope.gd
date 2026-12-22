@@ -218,7 +218,7 @@ func _resample() -> void:
 	var source := path
 	for pass_index in 2:
 		var total := _polyline_length(source)
-		var count := mini(int(total / node_spacing_mm), max_points - 1)
+		var count := mini(maxi(int(floor(total / node_spacing_mm + 0.0001)), 1), max_points - 1)
 		var start_len := maxf(total - float(count) * node_spacing_mm, 0.0)
 		var lengths := PackedFloat32Array()
 		for k in range(count + 1):

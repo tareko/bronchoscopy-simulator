@@ -16,7 +16,9 @@ overridable so that CT-derived trees can replace this one wholesale.
 
 Axis convention (millimetres, matches the Godot scene):
   +X = subject's left, +Y = superior, +Z = anterior.
-The scope enters at the incisors (origin) and travels down -Y.
+The scope enters at the mouth and travels down/back along the tilted oral
+route to the vocal-cord point at depth 130 mm (0, -130, 0); the distal tree
+is unchanged.
 
 Usage:
     python3 tools/gen_anatomy/generate_generic_tree.py \\
@@ -106,6 +108,13 @@ def lateral_basis(direction: Vec3) -> tuple[Vec3, Vec3]:
 # which is the number clinicians actually use.
 
 ENTRY_LENGTH = 130.0
+# Oral route tilt: the collision capsule turns 42 degrees back/down to the
+# vocal-cord point (0, -130, 0). The endoscopic camera follows the curved VHP
+# cavity centreline through the mouth/pharynx (see VhpAnatomy route points).
+ENTRY_TILT_DEG = 42.0
+ENTRY_END = (0.0, -130.0, 0.0)
+ENTRY_DIR = v_rotate((0.0, -1.0, 0.0), (1.0, 0.0, 0.0), ENTRY_TILT_DEG)
+ENTRY_START = v_add(ENTRY_END, v_mul(ENTRY_DIR, -ENTRY_LENGTH))
 
 
 @dataclass
@@ -146,6 +155,8 @@ TREE = Branch(
             name="Trachea",
             length=115.0,
             diam=17.0,
+            bend=ENTRY_TILT_DEG,
+            twist=90.0,
             level="conducting",
             scored=False,
             children=[
@@ -433,7 +444,7 @@ def walk(branch: Branch, parent_pos: Vec3, parent_dir: Vec3, depth: float,
 def build(seed: int = 20260) -> dict:
     rng = random.Random(seed)
     nodes: list[dict] = []
-    walk(TREE, (0.0, 0.0, 0.0), (0.0, -1.0, 0.0), 0.0, None, rng, nodes, [])
+    walk(TREE, ENTRY_START, ENTRY_DIR, 0.0, None, rng, nodes, [])
 
     by_id = {n["id"]: n for n in nodes}
     for n in nodes:
@@ -444,7 +455,7 @@ def build(seed: int = 20260) -> dict:
         "name": "generic_adult",
         "display_name": "Generic adult airway",
         "units": "mm",
-        "axis_convention": "+X subject left, +Y superior, +Z anterior; scope enters at incisors (origin)",
+        "axis_convention": "+X subject left, +Y superior, +Z anterior; scope enters at the tilted incisors/mouth and reaches the vocal-cord point at depth 130",
         "generator": "tools/gen_anatomy/generate_generic_tree.py",
         "seed": seed,
         "provenance": {

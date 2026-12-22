@@ -46,6 +46,9 @@ func _initialize() -> void:
 	_test_endoscopic_visual_setup()
 	_test_all_scored_segments_reachable()
 	_test_guidance_label()
+	_test_vhp_anatomy_pack()
+
+
 	_test_schema_contract_and_validation()
 	_test_visit_and_coverage_semantics()
 	_test_rubric_scoring()
@@ -158,7 +161,8 @@ func _test_scope_insert_and_withdraw() -> void:
 	var scope = _new_scope(tree)
 
 	scope.reset()
-	_check(scope.get_tip().distance_to(Vector3.ZERO) < 0.01, "tip should start at the incisors")
+	_check(scope.get_tip().distance_to(tree.start_of("ENTRY")) < 0.01,
+		"tip should start at the tilted mouth/incisors entry")
 
 	# Push down the trachea, keeping the lever neutral.
 	for i in 120:
@@ -707,25 +711,38 @@ func _test_endoscopic_visual_setup() -> void:
 		"the endoscopic camera up must stay perpendicular to the heading")
 	main_node.free()
 
-	# A and D are opposite signs of the same lever request.
+	# A and D are opposite signs of the same lever request. Compare against an
+	# equal-insertion straight baseline because the tilted oral route makes the
+	# absolute tip z sign depend on the bend, not on steering direction.
 	var neg = EndoscopeScript.new()
 	neg.tree = tree
 	neg.reset()
-	for i in 170:
+	for i in 70:
 		neg.advance(1.0, 0.0, 0.0, 1.0 / 90.0)
 	for i in 15:
 		neg.advance(0.5, -1.0, 0.0, 1.0 / 90.0)
 	var pos = EndoscopeScript.new()
 	pos.tree = tree
 	pos.reset()
-	for i in 170:
+	for i in 70:
 		pos.advance(1.0, 0.0, 0.0, 1.0 / 90.0)
 	for i in 15:
 		pos.advance(0.5, 1.0, 0.0, 1.0 / 90.0)
-	_check(neg.get_tip().z * pos.get_tip().z < 0.0,
-		"opposite lever signs must move the tip to opposite sides")
-	_check(neg.get_tip_direction().z * pos.get_tip_direction().z < 0.0,
-		"opposite lever signs must point the tip in opposite directions")
+	var straight = EndoscopeScript.new()
+	straight.tree = tree
+	straight.reset()
+	for i in 70:
+		straight.advance(1.0, 0.0, 0.0, 1.0 / 90.0)
+	for i in 15:
+		straight.advance(0.5, 0.0, 0.0, 1.0 / 90.0)
+	var d_neg: Vector3 = neg.get_tip() - straight.get_tip()
+	var d_pos: Vector3 = pos.get_tip() - straight.get_tip()
+	_check(d_neg.dot(d_pos) < 0.0,
+		"opposite lever signs must displace the tip to opposite sides")
+	var h_neg: Vector3 = neg.get_tip_direction() - straight.get_tip_direction()
+	var h_pos: Vector3 = pos.get_tip_direction() - straight.get_tip_direction()
+	_check(h_neg.dot(h_pos) < 0.0,
+		"opposite lever signs must turn the tip in opposite directions")
 	var input_main = MainScript.new()
 	input_main._register_desktop_actions()
 	var left_events := InputMap.action_get_events("sim_deflect_left")
@@ -780,6 +797,91 @@ func _test_guidance_label() -> void:
 		"an unknown target should fall back to the entry")
 
 
+func _test_vhp_anatomy_pack() -> void:
+	_begin("VHP head/oral/laryngeal anatomy (Route A)")
+	var tree = _load_tree()
+	if tree == null:
+		return
+	_check(tree.start_of("ENTRY").z > 80.0 and tree.start_of("ENTRY").y > -90.0,
+		"the VHP-derived mouth entry should be anterior and superior to the glottis")
+	_check(tree.direction_of("ENTRY").z < -0.5 and tree.direction_of("ENTRY").y < -0.3,
+		"the oral route should tilt down/back toward the vocal cords")
+	_check(tree.end_of("ENTRY").distance_to(Vector3(0.0, -130.0, 0.0)) < 0.01,
+		"the tilted oral route must still end at the depth-130 vocal-cord point")
+	_check(tree.direction_of("TRACH").distance_to(Vector3.DOWN) < 0.01,
+		"the trachea must remain vertical after the tilted entry")
+	_check(tree.depth_of("TRACH") == 130.0 and tree.depth_of("CARINA") == 245.0
+		or tree.start_depth_of("TRACH") == 130.0,
+		"the glottis must stay at depth 130 and the carina at its existing depth")
+	var main_node = MainScript.new()
+	main_node.tree = tree
+	main_node.scope = EndoscopeScript.new()
+	main_node.scope.tree = tree
+	main_node.scope.reset()
+	main_node._build_scene()
+	_check(main_node._vhp_anatomy != null and main_node._vhp_anatomy.pack_loaded(),
+		"the scene should load the VHP anatomy asset pack")
+	if main_node._vhp_anatomy != null:
+		for mesh_name in ["Cavity", "Tongue", "Epiglottis", "VocalFoldLeft",
+				"VocalFoldRight", "HeadSkin", "Hair"]:
+			var node: Node3D = main_node._vhp_anatomy.get_anatomy_node(mesh_name)
+			_check(node != null and node.mesh != null,
+				"VHP pack should provide %s mesh" % mesh_name)
+		var head_node: Node3D = main_node._vhp_anatomy.get_anatomy_node("HeadSkin")
+		var tongue_node: Node3D = main_node._vhp_anatomy.get_anatomy_node("Tongue")
+		var epi_node: Node3D = main_node._vhp_anatomy.get_anatomy_node("Epiglottis")
+		_check(head_node != null and tongue_node != null and epi_node != null,
+			"head, tongue and epiglottis nodes should exist")
+		if head_node != null and tongue_node != null:
+			var head_bb: AABB = head_node.mesh.get_aabb()
+			var tongue_bb: AABB = tongue_node.mesh.get_aabb()
+			_check(head_bb.position.y <= -125.0 and head_bb.end.y > 90.0,
+				"the external head/neck should extend from above the crown to below the glottis")
+			_check(tongue_bb.position.y > -117.0 and tongue_bb.end.y < -60.0,
+				"the tongue mesh should occupy the oral cavity above the glottis")
+		if epi_node != null:
+			var epi_bb: AABB = epi_node.mesh.get_aabb()
+			_check(epi_bb.position.y > -110.0 and epi_bb.end.y < -90.0,
+				"the epiglottis should sit superior to the glottis")
+			_check(epi_bb.end.z > 0.0,
+				"the epiglottis should lie anterior to the glottis plane")
+		var manifest: Dictionary = main_node._vhp_anatomy.get_manifest()
+		var src: Dictionary = manifest.get("source", {})
+		_check(str(src.get("dataset", "")).contains("Visible Human"),
+			"the pack manifest should cite the NLM Visible Human Project")
+		_check(str(src.get("rights", "")).to_lower().contains("public-domain"),
+			"the pack manifest should record the VHP public-domain terms")
+		main_node._scope_view = true
+		main_node._vhp_anatomy.set_scope_state(true, 20.0)
+		_check(not head_node.visible,
+			"the external head must be hidden in endoscopic view")
+		var epi_again: Node3D = main_node._vhp_anatomy.get_anatomy_node("Epiglottis")
+		var cavity_again: Node3D = main_node._vhp_anatomy.get_anatomy_node("Cavity")
+		_check(epi_again != null and not epi_again.visible,
+			"the floating epiglottis/fold ribbons are hidden in scope; the continuous VHP cavity carries the laryngeal wall")
+		_check(cavity_again != null and cavity_again.visible,
+			"the VHP cavity should be visible in scope before the glottis hand-off")
+		main_node._vhp_anatomy.set_scope_state(true, 131.0)
+		_check(cavity_again != null and not cavity_again.visible,
+			"the VHP cavity should hand off to the CSG trachea at the glottis")
+		_check(epi_again != null and not epi_again.visible,
+			"laryngeal folds/epiglottis stay hidden after the glottis hand-off")
+		_check(main_node._trach_mesh != null,
+			"a separate CSG trachea mesh should exist for the 130 mm hand-off")
+		main_node._vhp_anatomy.set_scope_state(false, 0.0)
+		_check(head_node.visible,
+			"the external head should show in the external preview")
+		_check(cavity_again != null and not cavity_again.visible,
+			"the VHP cavity should be hidden inside the external head preview")
+	for shader_path in ["res://src/anatomy/vhp_mucosa.gdshader", "res://src/anatomy/vhp_organ.gdshader",
+			"res://src/anatomy/vhp_skin.gdshader",
+			"res://src/anatomy/vhp_hair.gdshader"]:
+		var shader: Shader = load(shader_path)
+		_check(shader != null and not shader.code.contains("EMISSION"),
+			"%s must not fake self-illumination" % shader_path.get_file())
+	main_node.free()
+
+
 func _unit_tree() -> Dictionary:
 	return {
 		"schema": "bronchsim.airway_tree/1",
@@ -820,8 +922,10 @@ func _test_schema_contract_and_validation() -> void:
 	var minimal_scope = EndoscopeScript.new()
 	minimal_scope.tree = minimal
 	minimal_scope.reset()
-	_check(minimal_scope.tip_dir.distance_to(Vector3.DOWN) < 0.01,
-		"entry heading should derive from geometry when direction is absent")
+	_check(minimal_scope.tip_dir.distance_to(tree.direction_of("ENTRY")) < 0.01,
+		"entry heading should derive from the tilted ENTRY geometry when direction is absent")
+	_check(minimal_scope.tip_dir.z < -0.5,
+		"the loaded entry heading should point down/back along the oral route")
 
 	var bad_units := _unit_tree()
 	bad_units["units"] = "cm"

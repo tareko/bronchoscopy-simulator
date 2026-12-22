@@ -133,3 +133,44 @@ generate or segment it ourselves and record provenance.
 - De-identification happens before anything touches this repository (DICOM
   header scrubbing + defacing), using the source dataset's approved procedure.
 - Session exports contain no imaging and no names.
+
+
+## Route A: NLM Visible Human Project Additional Head (implemented)
+
+Source: **NLM Visible Human Project — Additional Head Images**
+<https://data.lhncbc.nlm.nih.gov/public/Visible-Human/Additional-Head-Images/>
+(72-year-old male donor; cryosections at 0.147 mm/pixel and 0.5 mm spacing,
+CAT at 0.489 mm/pixel and 0.5 mm slices, MRI T2 512 at 1 mm). The VHP is a
+public-domain library; no licence is required since 2019, subject to NLM terms.
+Provenance: Visible Human 2.0 (Brigham and Women's Hospital / Harvard Medical
+School; P. Ratiu et al., MMVR 11, 2003).
+
+Derived pack (`assets/anatomy/vhp/`, ~8.5 MB, no raw images or volumes in git):
+
+| Mesh | Source / role |
+| --- | --- |
+| `Cavity` | CT air-mask oral/pharyngeal/laryngeal/tracheal lumen, closed and repaired, cryosection vertex colours |
+| `Tongue` | dorsal/floor surface patch cut from the same VHP segmentation |
+| `Epiglottis` | pale-mask arch ribbon tracked over cryosections 1232–1294 |
+| `VocalFoldLeft` / `VocalFoldRight` | true-fold pale ribbons tracked over 1432–1472, ≥3.3 mm glottis gap |
+| `HeadSkin` | outer cryosection contour loft (head and neck) |
+| `Hair` | scalp cap (included, hidden in the current presentation) |
+
+`manifest.json` is schema `bronchsim.vhp_anatomy/1`: per-mesh vertices/triangles,
+material, role, bbox, SHA-256, the mouth→glottis intraluminal route and the
+source/rights/donor fields. The runtime loader is `src/anatomy/vhp_anatomy.gd`
+with `vhp_mucosa.gdshader`, `vhp_organ.gdshader`, `vhp_skin.gdshader` and
+`vhp_hair.gdshader`; none of them emits light.
+
+Scene alignment: glottis at depth 130 mm; VHP cavity mouth/pharynx axis mapped
+through a distance-transform air-mask centreline so the endoscopic camera stays
+inside the lumen while the collision capsule keeps the straight 42° `ENTRY`
+segment. The VHP cavity hands off to the separate CSG `TRACH` mesh at depth
+130 mm. The external head/neck and the epiglottis/fold ribbons are hidden in
+scope; the continuous VHP cavity wall carries the laryngeal surface and the
+ribbons remain in the pack for external cutaway inspection.
+
+Limitations: one elderly male donor; CT/cryo segmentation with smoothing,
+manual ROI heuristics and procedural colour/bump; not photoreal and not a
+patient scan. Scope runs on a simplified straight collision segment during the
+oral phase, so the visible curved route is decoupled from capsule collision.

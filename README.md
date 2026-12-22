@@ -6,10 +6,12 @@ metrics/debrief system designed around published bronchoscopy assessment tools.
 
 **Status: v0.1 — research + engine core.** The airway data model, scope
 kinematics, metrics log, procedural airway renderer, headless test suite and VR
-input adapter work today. The cases and debrief UI are the current build target
+input adapter work today. A Visible Human Project-derived head/oral/laryngeal
+anatomy pack (Route A) is integrated; see the section below for provenance and
+current presentation limits. The cases and debrief UI are the current build target
 (see [docs/09-roadmap.md](docs/09-roadmap.md)).
 
-[![tests](https://img.shields.io/badge/tests-255%20passing-brightgreen)](tests/run_tests.gd)
+[![tests](https://img.shields.io/badge/tests-288%20passing-brightgreen)](tests/run_tests.gd)
 [![licence](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
 
 ---
@@ -81,7 +83,7 @@ app logs a warning and falls back to desktop mode instead of blocking on a modal
 godot --headless --path . --script tests/run_tests.gd
 ```
 
-255 checks covering anatomy loading and validation, laterality, lumen clamping,
+288 checks covering anatomy loading and validation, VHP Route A head/oral/laryngeal assets, laterality, lumen clamping,
 passability and reachability of every scored segment, CSG union wall mesh with
 analytic normals (no internal junction walls or holes), tracheal ring metadata and
 ring-strength gradient, scope-only lighting (no key/ambient, preview light hidden),
@@ -108,12 +110,46 @@ scripted autopilot that navigates to the right lower lobe's superior segment
 | CT → airway pipeline (3D Slicer + TotalSegmentator) | designed, not implemented |
 | Instructor/observer view, AppImage/Flatpak packaging | planned |
 
+## Visible Human head and oral/laryngeal anatomy (Route A)
+
+The external head/neck, tongue, epiglottis and vocal-fold pack in
+`assets/anatomy/vhp/` is derived from the **NLM Visible Human Project —
+Additional Head Images** (72-year-old male donor; 0.147 mm cryosections,
+0.5 mm CAT and 1 mm MRI), with per-mesh SHA-256 hashes, bboxes, roles and
+source/rights metadata in `assets/anatomy/vhp/manifest.json`. The NLM VHP is
+a public-domain library; no licence is required (NLM terms apply).
+
+What is used where:
+
+- **External preview / XR:** the VHP-derived head skin (neck included) is shown;
+  the hair cap is included in the pack but hidden because its cap mesh is not
+  presentation quality.
+- **Endoscopic view:** the VHP-derived closed oral/pharyngeal/laryngeal/tracheal
+  cavity carries the mucosa wall from the mouth through the glottis; the CSG
+  trachea hand-off occurs at depth 130 mm, so the ringed CSG tube never shows
+  through the VHP tissue. The external head and the independently segmented
+  epiglottis/vocal-fold ribbons are hidden in scope: the ribbons are retained in
+  the pack for external inspection/cutaway use, while the continuous VHP cavity
+  wall carries the laryngeal surface. The camera follows an intraluminal route
+  computed by a distance transform of the CT air mask, mapped into the scene.
+- **Tongue / epiglottis / vocal folds:** derived from the cryosections and stored
+  as `Tongue` (duplicate dorsal-surface patch), `Epiglottis`, `VocalFoldLeft`
+  and `VocalFoldRight`; node names and roles are listed in the manifest.
+
+Limitations: one elderly male donor, cryosection/CT segmentation and vertex
+colours with procedural mucosa detail; not a patient scan and not photoreal
+tissue. Scope is substituted for the true curved collision route during the
+oral phase; the collision capsule keeps its straight 42° ENTRY segment ending
+at the depth-130 vocal-cord point. See
+[docs/06-anatomy-pipeline.md](docs/06-anatomy-pipeline.md) for the pipeline,
+source URLs and data policy.
+
 ## Repository layout
 
 ```
-assets/anatomy/        generic_adult.json (generated, CC0-safe synthetic tree)
+assets/anatomy/        generic_adult.json (synthetic tree), vhp/ (VHP-derived head/oral/laryngeal pack)
 docs/                  design, evidence review, roadmap, VR setup
-src/anatomy/           airway_tree.gd (graph + queries), airway_mesh_builder.gd
+src/anatomy/           airway_tree.gd, airway_mesh_builder.gd, vhp_anatomy.gd + VHP shaders
 src/scope/             endoscope.gd (lever/torque/insertion kinematics)
 src/metrics/           procedure_log.gd (event sourcing, rubric, export)
 src/main.gd            desktop entry point and VR bootstrap

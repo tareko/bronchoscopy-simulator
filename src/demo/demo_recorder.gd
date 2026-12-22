@@ -10,6 +10,7 @@ extends Node3D
 
 const AirwayTreeScript := preload("res://src/anatomy/airway_tree.gd")
 const EndoscopeScript := preload("res://src/scope/endoscope.gd")
+const VhpAnatomyScript := preload("res://src/anatomy/vhp_anatomy.gd")
 const TREE_PATH := "res://assets/anatomy/generic_adult.json"
 const MM := 0.001
 
@@ -31,6 +32,7 @@ var tip_marker: MeshInstance3D
 var torch: SpotLight3D
 var preview_light: OmniLight3D
 var airway: MeshInstance3D
+var vhp: VhpAnatomy
 var skeleton: MeshInstance3D
 var _centre := Vector3.ZERO
 var _extent := 0.3
@@ -80,10 +82,14 @@ func _build_stage() -> void:
 	var tissue := ShaderMaterial.new()
 	tissue.shader = load("res://src/anatomy/airway_tissue.gdshader")
 	airway = MeshInstance3D.new()
-	airway.mesh = AirwayMeshBuilder.build(tree, AirwayMeshBuilder.default_material(), world)
+	airway.mesh = AirwayMeshBuilder.build(tree, AirwayMeshBuilder.default_material(),
+		world, PackedStringArray(["ENTRY"]))
 	airway.material_override = tissue
 	airway.scale = Vector3.ONE * MM
 	world.add_child(airway)
+	vhp = VhpAnatomyScript.build()
+	vhp.scale = Vector3.ONE * MM
+	world.add_child(vhp)
 	_bounds()
 
 	var skeleton_mat := StandardMaterial3D.new()
@@ -204,6 +210,10 @@ func _bounds() -> void:
 			var p := Vector3(float(v[0]), float(v[1]), float(v[2]))
 			lo = lo.min(p)
 			hi = hi.max(p)
+	# Include the VHP head/neck so the external camera frames the whole
+	# head → neck → airway model, not just the bronchial tree.
+	lo = lo.min(Vector3(-85.0, -140.0, -130.0))
+	hi = hi.max(Vector3(85.0, 108.0, 130.0))
 	_centre = (lo + hi) * 0.5 * MM
 	_extent = maxf((hi - lo).x, maxf((hi - lo).y, (hi - lo).z)) * MM
 
@@ -270,6 +280,11 @@ func _direct(t: float, dt: float) -> void:
 	var outside := t >= 22.0
 	# The textured tree is the product; the skeleton is only a title graphic.
 	airway.visible = not (t < 8.0)
+	if vhp != null:
+		vhp.visible = t >= 8.0
+		# Internal fly-through is deep tracheal, so head/hair and laryngeal
+		# surfaces are hidden; external shots show the whole head/airway.
+		vhp.set_scope_state(not outside and t >= 8.0, 132.0)
 	skeleton.visible = t < 8.0
 	path_lines.visible = outside
 	tip_marker.visible = outside
